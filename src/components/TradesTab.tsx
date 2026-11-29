@@ -1,18 +1,21 @@
 import {
+  CheckSquare,
   Edit2,
+  History,
   Image as ImageIcon,
-  Plus,
   Search,
   Trash2,
+  Zap,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import type { Outcome, Trade } from '../types/trade';
+import { CHECKLIST_ITEMS, type Outcome, type Trade } from '../types/trade';
 import { formatCurrency, getOutcome } from '../utils/analytics';
 
 interface TradesTabProps {
   trades: Trade[];
   currency: string;
-  onAddTrade: () => void;
+  onOpenCurrentTrade: () => void;
+  onOpenPastTrade: () => void;
   onSelectTrade: (trade: Trade) => void;
   onEditTrade: (trade: Trade) => void;
   onDeleteTrade: (id: string) => void;
@@ -21,7 +24,8 @@ interface TradesTabProps {
 export function TradesTab({
   trades,
   currency,
-  onAddTrade,
+  onOpenCurrentTrade,
+  onOpenPastTrade,
   onSelectTrade,
   onEditTrade,
   onDeleteTrade,
@@ -47,7 +51,7 @@ export function TradesTab({
           return false;
         }
         if (q) {
-          const hay = `${t.setup} ${t.notes} ${t.date} ${t.entryPrice}`.toLowerCase();
+          const hay = `${t.setup} ${t.notes} ${t.date} ${t.entryPrice} ${t.tradeCategory}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -70,7 +74,7 @@ export function TradesTab({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search setup, notes, price..."
-              className="w-56 rounded-lg border border-slate-700/80 bg-[#0b0f17] py-1.5 pl-8 pr-3 text-xs text-slate-200 outline-none focus:border-amber-500"
+              className="w-52 rounded-lg border border-slate-700/80 bg-[#0b0f17] py-1.5 pl-8 pr-3 text-xs text-slate-200 outline-none focus:border-amber-500"
             />
           </div>
 
@@ -108,40 +112,34 @@ export function TradesTab({
           >
             Sort: {sortDesc ? 'Newest First' : 'Oldest First'}
           </button>
-
-          <span className="hidden text-[11px] text-slate-500 md:inline">
-            Click any row to view chart screenshot &amp; full notes
-          </span>
         </div>
 
-        <button
-          type="button"
-          onClick={onAddTrade}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 shadow-sm transition hover:bg-amber-400"
-        >
-          <Plus className="h-4 w-4" />
-          Add XAUUSD Trade
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenCurrentTrade}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-amber-400"
+          >
+            <Zap className="h-3.5 w-3.5" />
+            Current Trade
+          </button>
+          <button
+            type="button"
+            onClick={onOpenPastTrade}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-600 bg-[#1a2234] px-3.5 py-1.5 text-xs font-semibold text-slate-100 transition hover:border-amber-500/60"
+          >
+            <History className="h-3.5 w-3.5 text-amber-400" />
+            Past
+          </button>
+        </div>
       </div>
 
       {/* Table */}
       {filtered.length === 0 ? (
         <div className="px-6 py-12 text-center text-sm text-slate-400">
-          {trades.length === 0 ? (
-            <div className="space-y-3">
-              <p>No XAUUSD trades logged yet.</p>
-              <button
-                type="button"
-                onClick={onAddTrade}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400"
-              >
-                <Plus className="h-4 w-4" />
-                Add Your First Gold Trade
-              </button>
-            </div>
-          ) : (
-            'No trades match your current filters.'
-          )}
+          {trades.length === 0
+            ? 'No trades logged in this sheet yet. Use the Current Trade bar above or click Past.'
+            : 'No trades match your current filters.'}
         </div>
       ) : (
         <div className="overflow-x-auto">
@@ -149,16 +147,19 @@ export function TradesTab({
             <thead>
               <tr className="border-b border-slate-800/80 bg-[#0f1420] text-[11px] uppercase tracking-wider text-slate-400">
                 <th className="px-4 py-2.5 font-medium">Date</th>
-                <th className="px-3 py-2.5 font-medium">Dir</th>
-                <th className="px-3 py-2.5 font-medium">Setup</th>
-                <th className="px-3 py-2.5 text-right font-medium">Entry</th>
-                <th className="px-3 py-2.5 text-right font-medium">SL</th>
-                <th className="px-3 py-2.5 text-right font-medium">TP</th>
-                <th className="px-3 py-2.5 text-right font-medium">Plan R:R</th>
-                <th className="px-3 py-2.5 text-right font-medium">R-Mult</th>
-                <th className="px-3 py-2.5 text-right font-medium">Return</th>
-                <th className="px-3 py-2.5 text-center font-medium">Chart</th>
-                <th className="px-3 py-2.5 font-medium">Notes</th>
+                <th className="px-2.5 py-2.5 font-medium">Type</th>
+                <th className="px-2.5 py-2.5 font-medium">Dir</th>
+                <th className="px-2.5 py-2.5 font-medium">Setup</th>
+                <th className="px-2.5 py-2.5 text-right font-medium">Lot</th>
+                <th className="px-2.5 py-2.5 text-right font-medium">Entry</th>
+                <th className="px-2.5 py-2.5 text-right font-medium">SL (Pips)</th>
+                <th className="px-2.5 py-2.5 text-right font-medium">TP</th>
+                <th className="px-2.5 py-2.5 text-right font-medium">Plan R:R</th>
+                <th className="px-2.5 py-2.5 text-right font-medium">R-Mult</th>
+                <th className="px-2.5 py-2.5 text-right font-medium">Return</th>
+                <th className="px-2.5 py-2.5 text-center font-medium">Rules</th>
+                <th className="px-2.5 py-2.5 text-center font-medium">Chart</th>
+                <th className="px-2.5 py-2.5 font-medium">Notes</th>
                 <th className="px-4 py-2.5 text-right font-medium">Actions</th>
               </tr>
             </thead>
@@ -179,7 +180,18 @@ export function TradesTab({
                     <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px] text-slate-400">
                       {formattedDate}
                     </td>
-                    <td className="whitespace-nowrap px-3 py-2.5">
+                    <td className="whitespace-nowrap px-2.5 py-2.5">
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                          trade.tradeCategory === 'Current'
+                            ? 'bg-amber-500/15 text-amber-300'
+                            : 'bg-slate-800 text-slate-300'
+                        }`}
+                      >
+                        {trade.tradeCategory}
+                      </span>
+                    </td>
+                    <td className="whitespace-nowrap px-2.5 py-2.5">
                       <span
                         className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
                           trade.direction === 'Long'
@@ -190,23 +202,29 @@ export function TradesTab({
                         {trade.direction}
                       </span>
                     </td>
-                    <td className="whitespace-nowrap px-3 py-2.5 text-slate-300">
+                    <td className="whitespace-nowrap px-2.5 py-2.5 text-slate-300">
                       {trade.setup || <span className="text-slate-600">—</span>}
                     </td>
-                    <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono tabular-nums text-slate-200">
+                    <td className="whitespace-nowrap px-2.5 py-2.5 text-right font-mono tabular-nums text-amber-300">
+                      {trade.lotSize.toFixed(2)}
+                    </td>
+                    <td className="whitespace-nowrap px-2.5 py-2.5 text-right font-mono tabular-nums text-slate-200">
                       {trade.entryPrice.toFixed(2)}
                     </td>
-                    <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono tabular-nums text-rose-300/90">
-                      {trade.stopLoss.toFixed(2)}
+                    <td className="whitespace-nowrap px-2.5 py-2.5 text-right font-mono tabular-nums text-rose-300/90">
+                      {trade.stopLoss.toFixed(2)}{' '}
+                      <span className="text-[10px] text-slate-400">
+                        ({trade.slPips.toFixed(0)}p)
+                      </span>
                     </td>
-                    <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono tabular-nums text-emerald-300/90">
+                    <td className="whitespace-nowrap px-2.5 py-2.5 text-right font-mono tabular-nums text-emerald-300/90">
                       {trade.takeProfit.toFixed(2)}
                     </td>
-                    <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono tabular-nums text-amber-300">
+                    <td className="whitespace-nowrap px-2.5 py-2.5 text-right font-mono tabular-nums text-amber-300">
                       1:{trade.plannedRRR.toFixed(2)}
                     </td>
                     <td
-                      className={`whitespace-nowrap px-3 py-2.5 text-right font-semibold tabular-nums ${
+                      className={`whitespace-nowrap px-2.5 py-2.5 text-right font-semibold tabular-nums ${
                         outcome === 'Win'
                           ? 'text-emerald-400'
                           : outcome === 'Loss'
@@ -218,7 +236,7 @@ export function TradesTab({
                       {trade.rMultiple.toFixed(2)}R
                     </td>
                     <td
-                      className={`whitespace-nowrap px-3 py-2.5 text-right font-medium tabular-nums ${
+                      className={`whitespace-nowrap px-2.5 py-2.5 text-right font-medium tabular-nums ${
                         trade.pnl > 0
                           ? 'text-emerald-400'
                           : trade.pnl < 0
@@ -229,7 +247,13 @@ export function TradesTab({
                       {trade.pnl > 0 ? '+' : ''}
                       {formatCurrency(trade.pnl, currency)}
                     </td>
-                    <td className="whitespace-nowrap px-3 py-2.5 text-center">
+                    <td className="whitespace-nowrap px-2.5 py-2.5 text-center">
+                      <span className="inline-flex items-center gap-1 rounded bg-slate-800/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
+                        <CheckSquare className="h-3 w-3 text-emerald-400" />
+                        {trade.checklist.length}/{CHECKLIST_ITEMS.length}
+                      </span>
+                    </td>
+                    <td className="whitespace-nowrap px-2.5 py-2.5 text-center">
                       {hasImage ? (
                         <span
                           title="Has chart screenshot — click row to view"
@@ -243,7 +267,7 @@ export function TradesTab({
                       )}
                     </td>
                     <td
-                      className="max-w-[210px] truncate px-3 py-2.5 text-slate-400"
+                      className="max-w-[160px] truncate px-2.5 py-2.5 text-slate-400"
                       title={trade.notes}
                     >
                       {trade.notes || <span className="text-slate-600">—</span>}

@@ -1,12 +1,17 @@
 import type {
   Direction,
-  JournalAnalytics,
+  JournalMode,
   JournalSettings,
   Trade,
+  TradeCategory,
 } from '../types/trade';
 import {
   calculatePlannedRRR,
+  calculatePnlDollars,
   calculateRealizedR,
+  calculateRiskDollars,
+  calculateSlPips,
+  computeAnalytics,
   getOutcome,
   sortTradesChronologically,
 } from '../utils/analytics';
@@ -26,17 +31,22 @@ export const TRADE_SHEET_HEADERS = [
   'ID',
   'Date',
   'Pair',
+  'Mode',
+  'Category',
   'Direction',
   'Setup',
   'EntryPrice',
   'StopLoss',
   'TakeProfit',
   'ExitPrice',
+  'LotSize',
+  'SLPips',
   'PlannedRRR',
   'RiskAmount',
   'RMultiple',
   'PnL',
   'Outcome',
+  'Checklist',
   'Notes',
   'ImageDriveFileId',
   'ImageDriveUrl',
@@ -137,7 +147,7 @@ export async function requestGoogleAccessToken(
 
   return new Promise((resolve, reject) => {
     const client = oauth2.initTokenClient({
-      client_id: clientId.trim(),
+      client_id: trimmed,
       scope: GOOGLE_SCOPES,
       callback: (resp) => {
         if (resp.error || !resp.access_token) {
@@ -236,15 +246,48 @@ export async function ensureJournalFolders(accessToken: string): Promise<{
   return { journalFolderId, screenshotsFolderId };
 }
 
+async function ensureRequiredTabs(
+  accessToken: string,
+  spreadsheetId: string,
+  existingTitles: string[]
+) {
+  const required = ['Real', 'BackTest', 'Real_Analytics', 'BackTest_Analytics'];
+  const missing = required.filter((title) => !existingTitles.includes(title));
+  if (missing.length === 0) return;
+
+  await driveFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
+    accessToken,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        requests: missing.map((title) => ({
+          addSheet: {
+            properties: {
+              title,
+              gridProperties: { frozenRowCount: 1 },
+            },
+          },
+        })),
+      }),
+    }
+  );
+}
+
 export async function ensureLinkedSpreadsheet(
   accessToken: string,
   journalFolderId: string,
   existingIdOrUrl: string,
   title: string
-): Promise<{ spreadsheetId: string; spreadsheetUrl: string; title: string; isNew: boolean }> {
+): Promise<{
+  spreadsheetId: string;
+  spreadsheetUrl: string;
+  title: string;
+  isNew: boolean;
+}> {
   const cleanedId = extractSpreadsheetId(existingIdOrUrl);
 
-  // 1. If user already has a spreadsheet ID, verify it's accessible
   if (cleanedId) {
     try {
       const meta = await driveFetch<{
@@ -257,22 +300,11 @@ export async function ensureLinkedSpreadsheet(
         accessToken
       );
 
-      const hasTradesTab = meta.sheets?.some(
-        (s) => s.properties?.title === 'Trades'
-      );
-      if (!hasTradesTab) {
-        await driveFetch(
-          `https://sheets.googleapis.com/v4/spreadsheets/${cleanedId}:batchUpdate`,
-          accessToken,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              requests: [{ addSheet: { properties: { title: 'Trades' } } }],
-            }),
-          }
-        );
-      }
+      const existingTitles = (meta.sheets ?? [])
+        .map((s) => s.properties?.title || '')
+        .filter(Boolean);
+      await ensureRequiredTabs(accessToken, meta.spreadsheetId, existingTitles);
+
       return {
         spreadsheetId: meta.spreadsheetId,
         spreadsheetUrl:
@@ -282,11 +314,10 @@ export async function ensureLinkedSpreadsheet(
         isNew: false,
       };
     } catch {
-      // Fall through to find/create if stored ID is invalid/deleted
+      // Fall through to find/create
     }
   }
 
-  // 2. Search Drive folder for an existing Google Sheet with the title
   const safeTitle = title.trim() || 'XAUUSD Trading Journal';
   const q = encodeURIComponent(
     `mimeType='${SHEET_MIME}' and name='${safeTitle.replace(/'/g, "\\'")}' and trashed=false`
@@ -298,6 +329,17 @@ export async function ensureLinkedSpreadsheet(
 
   if (existingSheets.files && existingSheets.files.length > 0) {
     const file = existingSheets.files[0];
+    const meta = await driveFetch<{
+      sheets?: Array<{ properties?: { title?: string } }>;
+    }>(
+      `https://sheets.googleapis.com/v4/spreadsheets/${file.id}?fields=sheets.properties.title`,
+      accessToken
+    );
+    const existingTitles = (meta.sheets ?? [])
+      .map((s) => s.properties?.title || '')
+      .filter(Boolean);
+    await ensureRequiredTabs(accessToken, file.id, existingTitles);
+
     return {
       spreadsheetId: file.id,
       spreadsheetUrl:
@@ -308,7 +350,7 @@ export async function ensureLinkedSpreadsheet(
     };
   }
 
-  // 3. Create a new Google Sheet with Trades and Analytics tabs
+  // Create new spreadsheet with Real and BackTest tabs
   const created = await driveFetch<{
     spreadsheetId: string;
     spreadsheetUrl: string;
@@ -319,13 +361,19 @@ export async function ensureLinkedSpreadsheet(
     body: JSON.stringify({
       properties: { title: safeTitle },
       sheets: [
-        { properties: { title: 'Trades', gridProperties: { frozenRowCount: 1 } } },
-        { properties: { title: 'Analytics' } },
+        { properties: { title: 'Real', gridProperties: { frozenRowCount: 1 } } },
+        {
+          properties: {
+            title: 'BackTest',
+            gridProperties: { frozenRowCount: 1 },
+          },
+        },
+        { properties: { title: 'Real_Analytics' } },
+        { properties: { title: 'BackTest_Analytics' } },
       ],
     }),
   });
 
-  // Move it into the XAUUSD Trading Journal folder
   try {
     const fileMeta = await driveFetch<{ parents?: string[] }>(
       `https://www.googleapis.com/drive/v3/files/${created.spreadsheetId}?fields=parents`,
@@ -338,7 +386,7 @@ export async function ensureLinkedSpreadsheet(
       { method: 'PATCH' }
     );
   } catch {
-    // Non-fatal if moving folder fails
+    // non-fatal
   }
 
   return {
@@ -349,18 +397,11 @@ export async function ensureLinkedSpreadsheet(
   };
 }
 
-export async function readTradesFromSheet(
-  accessToken: string,
-  spreadsheetId: string,
-  defaultRisk: number
-): Promise<Trade[]> {
-  const range = encodeURIComponent('Trades!A1:R2000');
-  const data = await driveFetch<{ values?: string[][] }>(
-    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${range}`,
-    accessToken
-  );
-
-  const rows = data.values ?? [];
+function parseTradeValues(
+  rows: string[][],
+  forcedMode: JournalMode,
+  defaultLotSize: number
+): Trade[] {
   if (rows.length <= 1) return [];
 
   const headerRow = rows[0].map((h) => h.trim().toLowerCase());
@@ -374,20 +415,24 @@ export async function readTradesFromSheet(
 
   const idxId = colIndex(['id'], 0);
   const idxDate = colIndex(['date', 'datetime'], 1);
-  const idxDir = colIndex(['direction', 'side'], 3);
-  const idxSetup = colIndex(['setup', 'strategy'], 4);
-  const idxEntry = colIndex(['entryprice', 'entry'], 5);
-  const idxSl = colIndex(['stoploss', 'sl'], 6);
-  const idxTp = colIndex(['takeprofit', 'tp'], 7);
-  const idxExit = colIndex(['exitprice', 'exit'], 8);
-  const idxPlanned = colIndex(['plannedrrr', 'rrr'], 9);
-  const idxRisk = colIndex(['riskamount', 'risk'], 10);
-  const idxR = colIndex(['rmultiple', 'r'], 11);
-  const idxPnl = colIndex(['pnl', 'return'], 12);
-  const idxNotes = colIndex(['notes', 'note'], 14);
-  const idxImgId = colIndex(['imagedrivefileid', 'imageid'], 15);
-  const idxImgUrl = colIndex(['imagedriveurl', 'imageurl'], 16);
-  const idxImgName = colIndex(['imagefilename'], 17);
+  const idxCat = colIndex(['category', 'tradecategory'], 4);
+  const idxDir = colIndex(['direction', 'side'], 5);
+  const idxSetup = colIndex(['setup', 'strategy'], 6);
+  const idxEntry = colIndex(['entryprice', 'entry'], 7);
+  const idxSl = colIndex(['stoploss', 'sl'], 8);
+  const idxTp = colIndex(['takeprofit', 'tp'], 9);
+  const idxExit = colIndex(['exitprice', 'exit'], 10);
+  const idxLot = colIndex(['lotsize', 'lot', 'lots'], 11);
+  const idxPips = colIndex(['slpips', 'pips'], 12);
+  const idxPlanned = colIndex(['plannedrrr', 'rrr'], 13);
+  const idxRisk = colIndex(['riskamount', 'risk'], 14);
+  const idxR = colIndex(['rmultiple', 'r'], 15);
+  const idxPnl = colIndex(['pnl', 'return'], 16);
+  const idxChecklist = colIndex(['checklist'], 18);
+  const idxNotes = colIndex(['notes', 'note'], 19);
+  const idxImgId = colIndex(['imagedrivefileid', 'imageid'], 20);
+  const idxImgUrl = colIndex(['imagedriveurl', 'imageurl'], 21);
+  const idxImgName = colIndex(['imagefilename'], 22);
 
   const trades: Trade[] = [];
   rows.slice(1).forEach((row, i) => {
@@ -395,49 +440,80 @@ export async function readTradesFromSheet(
     const entryPrice = Number(row[idxEntry] || 0);
     const stopLoss = Number(row[idxSl] || 0);
     const takeProfit = Number(row[idxTp] || 0);
-    const exitPrice = Number(row[idxExit] || 0);
+    const exitPrice = Number(row[idxExit] || entryPrice);
     if (!date && entryPrice === 0 && !row[idxR]) return;
 
     const dirRaw = (row[idxDir] || 'Long').trim().toLowerCase();
     const direction: Direction =
       dirRaw === 'short' || dirRaw === 'sell' ? 'Short' : 'Long';
 
-    const riskAmount = Number(row[idxRisk]) > 0 ? Number(row[idxRisk]) : defaultRisk;
+    const lotVal = Number(row[idxLot]);
+    const lotSize =
+      Number.isFinite(lotVal) && lotVal > 0 ? lotVal : defaultLotSize;
+
+    const slPips =
+      Number(row[idxPips]) > 0
+        ? Number(row[idxPips])
+        : calculateSlPips(entryPrice, stopLoss);
+
+    const riskAmount =
+      Number(row[idxRisk]) > 0
+        ? Number(row[idxRisk])
+        : calculateRiskDollars(entryPrice, stopLoss, lotSize);
 
     let rMultiple = Number(row[idxR]);
-    if (!Number.isFinite(rMultiple) || row[idxR] === '' || row[idxR] === undefined) {
-      const fromPrices = calculateRealizedR(
-        direction,
-        entryPrice,
-        stopLoss,
-        exitPrice
-      );
-      rMultiple = fromPrices ?? 0;
+    if (
+      !Number.isFinite(rMultiple) ||
+      row[idxR] === '' ||
+      row[idxR] === undefined
+    ) {
+      rMultiple =
+        calculateRealizedR(direction, entryPrice, stopLoss, exitPrice) ?? 0;
     }
 
     let pnl = Number(row[idxPnl]);
     if (!Number.isFinite(pnl) || row[idxPnl] === '' || row[idxPnl] === undefined) {
-      pnl = rMultiple * riskAmount;
+      pnl =
+        entryPrice > 0 && exitPrice > 0
+          ? calculatePnlDollars(direction, entryPrice, exitPrice, lotSize)
+          : rMultiple * riskAmount;
     }
 
     const plannedRRR =
       calculatePlannedRRR(direction, entryPrice, stopLoss, takeProfit) ??
       (Number(row[idxPlanned]) || 0);
 
+    const catRaw = (row[idxCat] || '').trim().toLowerCase();
+    const tradeCategory: TradeCategory =
+      catRaw === 'current' ? 'Current' : 'Past';
+
+    const checklistStr = (row[idxChecklist] || '').trim();
+    const checklist = checklistStr
+      ? checklistStr
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+
     trades.push({
-      id: (row[idxId] || '').trim() || `sheet-${i + 1}-${Date.now()}`,
+      id: (row[idxId] || '').trim() || `sheet-${forcedMode}-${i + 1}-${Date.now()}`,
       date: date || new Date().toISOString().slice(0, 16),
       pair: 'XAUUSD',
+      mode: forcedMode,
+      tradeCategory,
       direction,
       setup: (row[idxSetup] || '').trim(),
       entryPrice,
       stopLoss,
       takeProfit,
-      exitPrice: exitPrice || entryPrice,
+      exitPrice,
+      lotSize,
+      slPips: Number(slPips.toFixed(1)),
       plannedRRR: Number(plannedRRR.toFixed(2)),
-      riskAmount,
+      riskAmount: Number(riskAmount.toFixed(2)),
       rMultiple: Number(rMultiple.toFixed(4)),
       pnl: Number(pnl.toFixed(2)),
+      checklist,
       notes: (row[idxNotes] || '').trim(),
       imageDriveFileId: (row[idxImgId] || '').trim() || undefined,
       imageDriveUrl: (row[idxImgUrl] || '').trim() || undefined,
@@ -448,105 +524,193 @@ export async function readTradesFromSheet(
   return trades;
 }
 
-export async function writeTradesToSheet(
+async function readSingleTab(
   accessToken: string,
   spreadsheetId: string,
-  trades: Trade[],
-  analytics: JournalAnalytics,
-  settings: JournalSettings
-): Promise<void> {
+  tabName: string
+): Promise<string[][]> {
+  try {
+    const range = encodeURIComponent(`${tabName}!A1:W2000`);
+    const data = await driveFetch<{ values?: string[][] }>(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${range}`,
+      accessToken
+    );
+    return data.values ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function readAllTradesFromSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  defaultLotSize: number
+): Promise<{ realTrades: Trade[]; backTestTrades: Trade[] }> {
+  const [realRows, backTestRows] = await Promise.all([
+    readSingleTab(accessToken, spreadsheetId, 'Real'),
+    readSingleTab(accessToken, spreadsheetId, 'BackTest'),
+  ]);
+
+  let realTrades = parseTradeValues(realRows, 'Real', defaultLotSize);
+  const backTestTrades = parseTradeValues(
+    backTestRows,
+    'BackTest',
+    defaultLotSize
+  );
+
+  // Backward-compatible fallback if sheet only had legacy 'Trades' tab
+  if (realTrades.length === 0) {
+    const legacyRows = await readSingleTab(accessToken, spreadsheetId, 'Trades');
+    if (legacyRows.length > 1) {
+      realTrades = parseTradeValues(legacyRows, 'Real', defaultLotSize);
+    }
+  }
+
+  return { realTrades, backTestTrades };
+}
+
+async function writeTradeTab(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  trades: Trade[]
+) {
   const ordered = sortTradesChronologically(trades);
-  const tradeRows = ordered.map((t) => [
+  const rows = ordered.map((t) => [
     t.id,
     t.date,
     'XAUUSD',
+    t.mode,
+    t.tradeCategory,
     t.direction,
     t.setup || '',
     t.entryPrice,
     t.stopLoss,
     t.takeProfit,
     t.exitPrice,
+    Number(t.lotSize.toFixed(2)),
+    Number(t.slPips.toFixed(1)),
     Number(t.plannedRRR.toFixed(2)),
     Number(t.riskAmount.toFixed(2)),
     Number(t.rMultiple.toFixed(4)),
     Number(t.pnl.toFixed(2)),
     getOutcome(t.rMultiple),
+    t.checklist.join(', '),
     t.notes || '',
     t.imageDriveFileId || '',
     t.imageDriveUrl || '',
     t.imageFileName || '',
   ]);
 
-  // Clear Trades tab first so deleted rows don't linger
   await driveFetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent('Trades!A1:R5000')}:clear`,
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`${tabName}!A1:W5000`)}:clear`,
     accessToken,
     { method: 'POST', headers: { 'Content-Type': 'application/json' } }
   );
 
   await driveFetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent('Trades!A1')}?valueInputOption=USER_ENTERED`,
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`${tabName}!A1`)}?valueInputOption=USER_ENTERED`,
     accessToken,
     {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        values: [TRADE_SHEET_HEADERS, ...tradeRows],
-      }),
+      body: JSON.stringify({ values: [TRADE_SHEET_HEADERS, ...rows] }),
     }
   );
+}
 
-  // Also update Analytics tab if it exists (best-effort)
+async function writeAnalyticsTab(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  trades: Trade[],
+  label: string
+) {
+  const analytics = computeAnalytics(trades);
+  const values = [
+    ['Metric', 'Value'],
+    [`Trades (${label} XAUUSD)`, analytics.totalTrades],
+    ['Wins / Losses', `${analytics.wins} / ${analytics.losses}`],
+    ['Win Rate (%)', Number(analytics.winRate.toFixed(2))],
+    ['Expected R / Trade', Number(analytics.expectedR.toFixed(3))],
+    ['Avg Win R', Number(analytics.avgWinR.toFixed(3))],
+    ['Avg Loss R', Number(analytics.avgLossR.toFixed(3))],
+    [
+      'RRR Ratio (Risk:Reward)',
+      Number.isFinite(analytics.rrrRatio)
+        ? `1:${analytics.rrrRatio.toFixed(2)}`
+        : '1:Infinity',
+    ],
+    [
+      'Breakeven Win Rate Needed (%)',
+      Number(analytics.breakevenWinRate.toFixed(2)),
+    ],
+    ['Best Trade (R)', Number(analytics.bestTradeR.toFixed(2))],
+    ['Worst Trade (R)', Number(analytics.worstTradeR.toFixed(2))],
+    ['Total R (Sum)', Number(analytics.totalR.toFixed(3))],
+    [
+      'Profit Factor',
+      Number.isFinite(analytics.profitFactor)
+        ? Number(analytics.profitFactor.toFixed(2))
+        : 'Infinity',
+    ],
+    ['Max Drawdown (R)', Number(analytics.maxDrawdownR.toFixed(2))],
+    [
+      'Win Streak',
+      `${analytics.maxWinStreakCount} (${analytics.maxWinStreakR.toFixed(2)}R)`,
+    ],
+    [
+      'Loss Streak',
+      `${analytics.maxLossStreakCount} (${analytics.maxLossStreakR.toFixed(2)}R)`,
+    ],
+    [
+      'Total Return (Actual Lot P&L)',
+      Number(analytics.actualTotalPnl.toFixed(2)),
+    ],
+  ];
+
+  await driveFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`${tabName}!A1`)}?valueInputOption=USER_ENTERED`,
+    accessToken,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ values }),
+    }
+  );
+}
+
+export async function writeAllTradesToSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  realTrades: Trade[],
+  backTestTrades: Trade[],
+  _settings: JournalSettings
+): Promise<void> {
+  await Promise.all([
+    writeTradeTab(accessToken, spreadsheetId, 'Real', realTrades),
+    writeTradeTab(accessToken, spreadsheetId, 'BackTest', backTestTrades),
+  ]);
+
   try {
-    const analyticsValues = [
-      ['Metric', 'Value'],
-      ['Trades (XAUUSD)', analytics.totalTrades],
-      ['Wins / Losses', `${analytics.wins} / ${analytics.losses}`],
-      ['Win Rate (%)', Number(analytics.winRate.toFixed(2))],
-      ['Expected R / Trade', Number(analytics.expectedR.toFixed(3))],
-      ['Avg Win R', Number(analytics.avgWinR.toFixed(3))],
-      ['Avg Loss R', Number(analytics.avgLossR.toFixed(3))],
-      [
-        'RRR Ratio (Risk:Reward)',
-        Number.isFinite(analytics.rrrRatio)
-          ? `1:${analytics.rrrRatio.toFixed(2)}`
-          : '1:Infinity',
-      ],
-      ['Breakeven Win Rate Needed (%)', Number(analytics.breakevenWinRate.toFixed(2))],
-      ['Best Trade (R)', Number(analytics.bestTradeR.toFixed(2))],
-      ['Worst Trade (R)', Number(analytics.worstTradeR.toFixed(2))],
-      ['Total R (Sum)', Number(analytics.totalR.toFixed(3))],
-      [
-        'Profit Factor',
-        Number.isFinite(analytics.profitFactor)
-          ? Number(analytics.profitFactor.toFixed(2))
-          : 'Infinity',
-      ],
-      ['Max Drawdown (R)', Number(analytics.maxDrawdownR.toFixed(2))],
-      [
-        'Win Streak',
-        `${analytics.maxWinStreakCount} (${analytics.maxWinStreakR.toFixed(2)}R)`,
-      ],
-      [
-        'Loss Streak',
-        `${analytics.maxLossStreakCount} (${analytics.maxLossStreakR.toFixed(2)}R)`,
-      ],
-      [
-        `Total Return (at ${settings.riskPerTrade}/trade)`,
-        Number(analytics.totalReturnAtFixedRisk.toFixed(2)),
-      ],
-    ];
-    await driveFetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent('Analytics!A1')}?valueInputOption=USER_ENTERED`,
-      accessToken,
-      {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ values: analyticsValues }),
-      }
-    );
+    await Promise.all([
+      writeAnalyticsTab(
+        accessToken,
+        spreadsheetId,
+        'Real_Analytics',
+        realTrades,
+        'Real'
+      ),
+      writeAnalyticsTab(
+        accessToken,
+        spreadsheetId,
+        'BackTest_Analytics',
+        backTestTrades,
+        'BackTest'
+      ),
+    ]);
   } catch {
-    // User's custom Sheet might only have a Trades tab
+    // Non-fatal if analytics tabs are missing on custom sheets
   }
 }
 

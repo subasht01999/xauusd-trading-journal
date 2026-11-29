@@ -53,7 +53,7 @@ export function DriveSyncModal({
   const currentOrigin =
     typeof window !== 'undefined'
       ? window.location.origin
-      : 'https://your-username.github.io';
+      : 'https://subasht01999.github.io';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
@@ -69,7 +69,8 @@ export function DriveSyncModal({
                 Google Sheets, Drive &amp; Journal Settings
               </h2>
               <p className="text-xs text-slate-400">
-                Auto-link a Google Sheet for trade data and Google Drive for trade screenshots &amp; Excel backups.
+                Maintains 2 separate sheets (<strong>Real</strong> &amp;{' '}
+                <strong>BackTest</strong>) in Google Sheets + Excel &amp; Drive screenshots.
               </p>
             </div>
           </div>
@@ -83,25 +84,28 @@ export function DriveSyncModal({
         </div>
 
         <div className="space-y-5 p-5 text-xs">
-          {/* Risk & Currency Settings */}
+          {/* Lot Size & Currency Settings */}
           <div className="rounded-xl border border-slate-800 bg-[#0d131f] p-4">
             <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-300">
-              XAUUSD Risk &amp; Return Settings
+              XAUUSD Default Lot &amp; Sheet Settings
             </h3>
             <div className="grid gap-3 sm:grid-cols-3">
               <div>
                 <label className="mb-1 block text-slate-400">
-                  Default 1R Risk ({settings.currency})
+                  Default Lot Size
                 </label>
                 <input
                   type="number"
-                  min="1"
-                  step="any"
-                  value={settings.riskPerTrade}
+                  min="0.01"
+                  step="0.01"
+                  value={settings.defaultLotSize}
                   onChange={(e) =>
                     onUpdateSettings({
                       ...settings,
-                      riskPerTrade: Math.max(1, Number(e.target.value) || 500),
+                      defaultLotSize: Math.max(
+                        0.01,
+                        Number(e.target.value) || 0.1
+                      ),
                     })
                   }
                   className="w-full rounded-lg border border-slate-700 bg-[#0b0f17] px-3 py-2 text-slate-100 outline-none focus:border-amber-500"
@@ -170,28 +174,23 @@ export function DriveSyncModal({
             {showSetupGuide && (
               <div className="space-y-1.5 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3.5 leading-relaxed text-slate-300">
                 <div className="font-semibold text-amber-300">
-                  Steps to integrate Google Sheets &amp; Google Drive (100% Free, works on GitHub Pages):
+                  Google Sheets &amp; Drive Checklist:
                 </div>
                 <ol className="list-decimal space-y-1 pl-4 text-slate-300">
                   <li>
-                    Open <strong>Google Cloud Console → APIs &amp; Services → Library</strong> and enable BOTH{' '}
-                    <strong>Google Drive API</strong> and <strong>Google Sheets API</strong>.
+                    In Google Cloud Console, enable both{' '}
+                    <strong>Google Drive API</strong> and{' '}
+                    <strong>Google Sheets API</strong>.
                   </li>
                   <li>
-                    Open <strong>Google Auth Platform / OAuth consent screen</strong> → select <strong>External</strong> (Testing mode) and add your Gmail under <strong>Test users</strong>.
+                    Under <strong>Audience / Test users</strong>, add your Gmail address.
                   </li>
                   <li>
-                    Go to <strong>Credentials → Create Credentials → OAuth client ID → Web application</strong>.
-                  </li>
-                  <li>
-                    Under <strong>Authorized JavaScript origins</strong>, add your app URL:{' '}
+                    Under <strong>Authorized JavaScript origins</strong> for your OAuth Client ID, add:{' '}
                     <code className="rounded bg-slate-900 px-1.5 py-0.5 text-amber-300">
                       {currentOrigin}
                     </code>{' '}
-                    (add both <code>http://localhost:5173</code> and your <code>https://&lt;username&gt;.github.io</code> URL).
-                  </li>
-                  <li>
-                    Copy the generated <strong>Client ID</strong> (<code>...apps.googleusercontent.com</code>), paste it below, and click <strong>Connect &amp; Auto-Link</strong>. The app will automatically create your Drive folder, Screenshots folder, and linked Google Sheet!
+                    (no path, no trailing <code>/</code>).
                   </li>
                 </ol>
               </div>
@@ -276,17 +275,16 @@ export function DriveSyncModal({
 
             {isConnected && (
               <div className="space-y-3 border-t border-slate-800 pt-3">
-                {/* Linked Resources Summary */}
                 <div className="grid gap-2 sm:grid-cols-2">
                   <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-[#0b0f17] px-3 py-2">
                     <div className="flex items-center gap-2 truncate">
                       <FileSpreadsheet className="h-4 w-4 shrink-0 text-emerald-400" />
                       <div className="truncate">
-                        <div className="font-medium text-slate-200 truncate">
+                        <div className="truncate font-medium text-slate-200">
                           {settings.spreadsheetTitle || 'XAUUSD Trading Journal'}
                         </div>
-                        <div className="text-[10px] text-slate-500 truncate">
-                          Linked Google Sheet
+                        <div className="truncate text-[10px] text-slate-500">
+                          Sheets: Real &amp; BackTest
                         </div>
                       </div>
                     </div>
@@ -306,10 +304,10 @@ export function DriveSyncModal({
                     <div className="flex items-center gap-2 truncate">
                       <FolderOpen className="h-4 w-4 shrink-0 text-amber-400" />
                       <div className="truncate">
-                        <div className="font-medium text-slate-200 truncate">
+                        <div className="truncate font-medium text-slate-200">
                           XAUUSD Trading Journal / Screenshots
                         </div>
-                        <div className="text-[10px] text-slate-500 truncate">
+                        <div className="truncate text-[10px] text-slate-500">
                           Auto-linked Drive Folders
                         </div>
                       </div>
@@ -330,7 +328,7 @@ export function DriveSyncModal({
                       }
                       className="rounded border-slate-600 accent-amber-500"
                     />
-                    Auto-sync trades &amp; images to Google Sheets + Drive on every change
+                    Auto-sync Real &amp; BackTest sheets + images on every change
                   </label>
                   {lastSyncedAt && (
                     <span className="text-[11px] text-slate-400">
@@ -351,7 +349,7 @@ export function DriveSyncModal({
                     ) : (
                       <CloudDownload className="h-4 w-4" />
                     )}
-                    Read Data from Google Sheet
+                    Read Real &amp; BackTest from Sheet
                   </button>
 
                   <button
@@ -365,7 +363,7 @@ export function DriveSyncModal({
                     ) : (
                       <CloudUpload className="h-4 w-4" />
                     )}
-                    Push Trades to Sheet + Excel to Drive
+                    Push Both Sheets + Excel to Drive
                   </button>
                 </div>
               </div>

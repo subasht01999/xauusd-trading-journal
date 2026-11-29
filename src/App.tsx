@@ -2,14 +2,16 @@ import {
   Cloud,
   Download,
   FileSpreadsheet,
-  Plus,
+  History,
   RefreshCw,
   Settings,
   Trash,
   Upload,
+  Zap,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarTab } from './components/CalendarTab';
+import { CurrentTradeBar } from './components/CurrentTradeBar';
 import { DriveSyncModal } from './components/DriveSyncModal';
 import { EquityCurveTab } from './components/EquityCurveTab';
 import { KpiGrid } from './components/KpiGrid';
@@ -17,7 +19,10 @@ import { StreaksTab } from './components/StreaksTab';
 import { TradeDetailModal } from './components/TradeDetailModal';
 import { TradeModal } from './components/TradeModal';
 import { TradesTab } from './components/TradesTab';
-import { SAMPLE_TRADES } from './data/sampleTrades';
+import {
+  SAMPLE_BACKTEST_TRADES,
+  SAMPLE_REAL_TRADES,
+} from './data/sampleTrades';
 import {
   buildWorkbook,
   downloadExcelFile,
@@ -27,24 +32,32 @@ import {
 import {
   ensureJournalFolders,
   ensureLinkedSpreadsheet,
-  readTradesFromSheet,
+  readAllTradesFromSheet,
   requestGoogleAccessToken,
   uploadExcelBackupToDrive,
   uploadTradeImageToDrive,
-  writeTradesToSheet,
+  writeAllTradesToSheet,
 } from './services/googleIntegrationService';
-import type { JournalSettings, TabKey, Trade } from './types/trade';
+import type {
+  JournalMode,
+  JournalSettings,
+  TabKey,
+  Trade,
+} from './types/trade';
 import { computeAnalytics } from './utils/analytics';
 
-const TRADES_STORAGE_KEY = 'xauusd_journal_trades_v1';
-const SETTINGS_STORAGE_KEY = 'xauusd_journal_settings_v1';
-const SAMPLE_FLAG_KEY = 'xauusd_journal_is_sample_v1';
+const REAL_TRADES_KEY = 'xauusd_real_trades_v2';
+const BACKTEST_TRADES_KEY = 'xauusd_backtest_trades_v2';
+const SETTINGS_STORAGE_KEY = 'xauusd_journal_settings_v2';
+const SAMPLE_FLAG_KEY = 'xauusd_journal_is_sample_v2';
+const MODE_STORAGE_KEY = 'xauusd_journal_mode_v2';
+
 const DEFAULT_GOOGLE_CLIENT_ID =
   import.meta.env.VITE_GOOGLE_CLIENT_ID ||
   '181709095878-3i3mvrciuf8d9b17kmnmkgdbkgmmk125.apps.googleusercontent.com';
 
 const DEFAULT_SETTINGS: JournalSettings = {
-  riskPerTrade: 500,
+  defaultLotSize: 0.1,
   currency: '$',
   googleClientId: DEFAULT_GOOGLE_CLIENT_ID,
   spreadsheetId: '',
@@ -53,21 +66,33 @@ const DEFAULT_SETTINGS: JournalSettings = {
   autoSyncGoogle: true,
 };
 
-function loadInitialTrades(): { trades: Trade[]; isSample: boolean } {
+function loadInitialData(): {
+  realTrades: Trade[];
+  backTestTrades: Trade[];
+  isSample: boolean;
+} {
   try {
-    const raw = localStorage.getItem(TRADES_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Trade[];
-      if (Array.isArray(parsed)) {
-        const isSample = localStorage.getItem(SAMPLE_FLAG_KEY) === 'true';
-        return { trades: parsed, isSample };
-      }
+    const rawReal = localStorage.getItem(REAL_TRADES_KEY);
+    const rawBt = localStorage.getItem(BACKTEST_TRADES_KEY);
+    if (rawReal || rawBt) {
+      const realTrades = rawReal ? (JSON.parse(rawReal) as Trade[]) : [];
+      const backTestTrades = rawBt ? (JSON.parse(rawBt) as Trade[]) : [];
+      const isSample = localStorage.getItem(SAMPLE_FLAG_KEY) === 'true';
+      return {
+        realTrades: Array.isArray(realTrades) ? realTrades : [],
+        backTestTrades: Array.isArray(backTestTrades) ? backTestTrades : [],
+        isSample,
+      };
     }
   } catch {
-    // ignore storage errors
+    // ignore
   }
   localStorage.setItem(SAMPLE_FLAG_KEY, 'true');
-  return { trades: SAMPLE_TRADES, isSample: true };
+  return {
+    realTrades: SAMPLE_REAL_TRADES,
+    backTestTrades: SAMPLE_BACKTEST_TRADES,
+    isSample: true,
+  };
 }
 
 function loadInitialSettings(): JournalSettings {
@@ -91,20 +116,37 @@ function loadInitialSettings(): JournalSettings {
   return DEFAULT_SETTINGS;
 }
 
+function loadInitialMode(): JournalMode {
+  try {
+    const saved = localStorage.getItem(MODE_STORAGE_KEY);
+    if (saved === 'BackTest') return 'BackTest';
+  } catch {
+    // ignore
+  }
+  return 'Real';
+}
+
 export function App() {
-  const initial = useMemo(() => loadInitialTrades(), []);
-  const [trades, setTrades] = useState<Trade[]>(initial.trades);
+  const initial = useMemo(() => loadInitialData(), []);
+  const [realTrades, setRealTrades] = useState<Trade[]>(initial.realTrades);
+  const [backTestTrades, setBackTestTrades] = useState<Trade[]>(
+    initial.backTestTrades
+  );
   const [isSampleMode, setIsSampleMode] = useState<boolean>(initial.isSample);
+  const [mode, setMode] = useState<JournalMode>(loadInitialMode);
   const [settings, setSettings] = useState<JournalSettings>(loadInitialSettings);
 
   const [activeTab, setActiveTab] = useState<TabKey>('trades');
   const [showExplanations, setShowExplanations] = useState(false);
 
-  // Add/Edit Trade Modal
-  const [isTradeModalOpen, setIsTradeModalOpen] = useState(false);
+  // Big Current Trade Drop Window state
+  const [isCurrentDropOpen, setIsCurrentDropOpen] = useState(false);
+
+  // Past / Edit Modal state
+  const [isPastModalOpen, setIsPastModalOpen] = useState(false);
   const [editingTrade, setEditingTrade] = useState<Trade | null>(null);
 
-  // Trade Detail Modal (click on trade to view image & notes)
+  // Trade Detail Modal (click on trade row)
   const [selectedTradeId, setSelectedTradeId] = useState<string | null>(null);
 
   // Google Sheets & Drive Integration
@@ -120,6 +162,7 @@ export function App() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const tokenExpiryTimerRef = useRef<number | null>(null);
+  const currentBarRef = useRef<HTMLDivElement | null>(null);
 
   const showToast = useCallback((msg: string, tone: 'ok' | 'err' = 'ok') => {
     setToast({ msg, tone });
@@ -128,11 +171,19 @@ export function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(TRADES_STORAGE_KEY, JSON.stringify(trades));
+      localStorage.setItem(REAL_TRADES_KEY, JSON.stringify(realTrades));
     } catch {
-      // ignore storage quota errors; Drive holds cloud backups
+      // ignore storage quota errors
     }
-  }, [trades]);
+  }, [realTrades]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(BACKTEST_TRADES_KEY, JSON.stringify(backTestTrades));
+    } catch {
+      // ignore
+    }
+  }, [backTestTrades]);
 
   useEffect(() => {
     try {
@@ -142,37 +193,47 @@ export function App() {
     }
   }, [settings]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(MODE_STORAGE_KEY, mode);
+    } catch {
+      // ignore
+    }
+  }, [mode]);
+
+  const activeTrades = mode === 'Real' ? realTrades : backTestTrades;
+
   const analytics = useMemo(
-    () => computeAnalytics(trades, settings.riskPerTrade),
-    [trades, settings.riskPerTrade]
+    () => computeAnalytics(activeTrades),
+    [activeTrades]
   );
 
   const selectedTrade = useMemo(
-    () => trades.find((t) => t.id === selectedTradeId) ?? null,
-    [trades, selectedTradeId]
+    () =>
+      realTrades.find((t) => t.id === selectedTradeId) ??
+      backTestTrades.find((t) => t.id === selectedTradeId) ??
+      null,
+    [realTrades, backTestTrades, selectedTradeId]
   );
 
   const isGoogleConnected = Boolean(driveToken);
 
   const pushAllToGoogle = useCallback(
     async (
-      nextTrades: Trade[],
+      nextReal: Trade[],
+      nextBackTest: Trade[],
       nextSettings: JournalSettings,
       token: string
     ) => {
       if (!nextSettings.spreadsheetId) return;
-      const nextAnalytics = computeAnalytics(
-        nextTrades,
-        nextSettings.riskPerTrade
-      );
-      await writeTradesToSheet(
+      await writeAllTradesToSheet(
         token,
         nextSettings.spreadsheetId,
-        nextTrades,
-        nextAnalytics,
+        nextReal,
+        nextBackTest,
         nextSettings
       );
-      const wb = buildWorkbook(nextTrades, nextSettings);
+      const wb = buildWorkbook(nextReal, nextBackTest, nextSettings);
       const buffer = workbookToArrayBuffer(wb);
       const uploaded = await uploadExcelBackupToDrive(
         token,
@@ -194,6 +255,14 @@ export function App() {
     }
   }
 
+  function openCurrentTradeDrop() {
+    setIsCurrentDropOpen(true);
+    currentBarRef.current?.scrollIntoView({
+      behavior: 'smooth',
+      block: 'start',
+    });
+  }
+
   async function handleSaveTrade(
     incomingTrade: Trade,
     imageFile: File | null,
@@ -202,7 +271,6 @@ export function App() {
     markRealJournal();
     let finalTrade = { ...incomingTrade };
 
-    // Upload image to Google Drive Screenshots folder if connected
     if (imageFile && isGoogleConnected && driveToken) {
       try {
         showToast('Uploading chart screenshot to Google Drive...');
@@ -232,13 +300,12 @@ export function App() {
             uploaded.webViewLink ||
             `https://drive.google.com/file/d/${uploaded.id}/view`,
           imageFileName: uploaded.name,
-          // Keep Drive as source of truth so localStorage stays lightweight
           localImageDataUrl: undefined,
         };
       } catch (err) {
         showToast(
           err instanceof Error
-            ? `Saved trade locally, but Drive image upload failed: ${err.message}`
+            ? `Saved trade locally, Drive image upload failed: ${err.message}`
             : 'Drive image upload failed; saved locally.',
           'err'
         );
@@ -253,15 +320,28 @@ export function App() {
       };
     }
 
-    const exists = trades.some((t) => t.id === finalTrade.id);
-    const nextTrades = exists
-      ? trades.map((t) => (t.id === finalTrade.id ? finalTrade : t))
-      : [...trades, finalTrade];
+    const targetMode = finalTrade.mode;
+    let nextReal = realTrades;
+    let nextBt = backTestTrades;
 
-    setTrades(nextTrades);
-    setIsTradeModalOpen(false);
+    if (targetMode === 'Real') {
+      const exists = realTrades.some((t) => t.id === finalTrade.id);
+      nextReal = exists
+        ? realTrades.map((t) => (t.id === finalTrade.id ? finalTrade : t))
+        : [...realTrades, finalTrade];
+      setRealTrades(nextReal);
+      showToast(exists ? 'Real trade updated.' : 'Real trade saved.');
+    } else {
+      const exists = backTestTrades.some((t) => t.id === finalTrade.id);
+      nextBt = exists
+        ? backTestTrades.map((t) => (t.id === finalTrade.id ? finalTrade : t))
+        : [...backTestTrades, finalTrade];
+      setBackTestTrades(nextBt);
+      showToast(exists ? 'BackTest trade updated.' : 'BackTest trade saved.');
+    }
+
+    setIsPastModalOpen(false);
     setEditingTrade(null);
-    showToast(exists ? 'XAUUSD trade updated.' : 'XAUUSD trade logged.');
 
     if (
       settings.autoSyncGoogle &&
@@ -270,8 +350,8 @@ export function App() {
       settings.spreadsheetId
     ) {
       try {
-        await pushAllToGoogle(nextTrades, settings, driveToken);
-        showToast('Trade & screenshot synced to Google Sheets & Drive.');
+        await pushAllToGoogle(nextReal, nextBt, settings, driveToken);
+        showToast('Synced Real & BackTest sheets to Google Sheets + Drive.');
       } catch (err) {
         showToast(
           err instanceof Error
@@ -285,8 +365,10 @@ export function App() {
 
   async function handleDeleteTrade(id: string) {
     markRealJournal();
-    const nextTrades = trades.filter((t) => t.id !== id);
-    setTrades(nextTrades);
+    const nextReal = realTrades.filter((t) => t.id !== id);
+    const nextBt = backTestTrades.filter((t) => t.id !== id);
+    setRealTrades(nextReal);
+    setBackTestTrades(nextBt);
     if (selectedTradeId === id) setSelectedTradeId(null);
     showToast('Trade deleted.');
 
@@ -297,18 +379,19 @@ export function App() {
       settings.spreadsheetId
     ) {
       try {
-        await pushAllToGoogle(nextTrades, settings, driveToken);
+        await pushAllToGoogle(nextReal, nextBt, settings, driveToken);
       } catch {
-        // silent background sync fallback
+        // silent fallback
       }
     }
   }
 
   function handleClearSample() {
-    setTrades([]);
+    setRealTrades([]);
+    setBackTestTrades([]);
     setIsSampleMode(false);
     localStorage.setItem(SAMPLE_FLAG_KEY, 'false');
-    showToast('Sample data cleared. Ready for your own XAUUSD trades!');
+    showToast('Sample data cleared. Ready for your own Real & BackTest trades!');
   }
 
   async function handleImportExcel(e: React.ChangeEvent<HTMLInputElement>) {
@@ -318,21 +401,25 @@ export function App() {
 
     try {
       const buffer = await file.arrayBuffer();
-      const parsed = parseWorkbookBuffer(buffer);
-      if (parsed.trades.length === 0) {
+      const parsed = parseWorkbookBuffer(buffer, settings.defaultLotSize);
+      const total = parsed.realTrades.length + parsed.backTestTrades.length;
+      if (total === 0) {
         showToast('No valid trades found in that Excel file.', 'err');
         return;
       }
       markRealJournal();
-      setTrades(parsed.trades);
-      if (parsed.riskPerTrade || parsed.currency) {
+      setRealTrades(parsed.realTrades);
+      setBackTestTrades(parsed.backTestTrades);
+      if (parsed.defaultLotSize || parsed.currency) {
         setSettings((prev) => ({
           ...prev,
-          riskPerTrade: parsed.riskPerTrade ?? prev.riskPerTrade,
+          defaultLotSize: parsed.defaultLotSize ?? prev.defaultLotSize,
           currency: parsed.currency ?? prev.currency,
         }));
       }
-      showToast(`Loaded ${parsed.trades.length} XAUUSD trades from ${file.name}.`);
+      showToast(
+        `Loaded ${parsed.realTrades.length} Real & ${parsed.backTestTrades.length} BackTest trades.`
+      );
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Failed to parse Excel file.',
@@ -359,10 +446,7 @@ export function App() {
         setDriveToken(null);
       }, ttlMs);
 
-      // 1. Ensure Drive folder + Screenshots subfolder
       const folders = await ensureJournalFolders(token);
-
-      // 2. Ensure linked Google Sheet
       const sheetInfo = await ensureLinkedSpreadsheet(
         token,
         folders.journalFolderId,
@@ -380,31 +464,37 @@ export function App() {
       };
       setSettings(updatedSettings);
 
-      // 3. Read existing trades from the Google Sheet, or initialize it if empty
-      const sheetTrades = await readTradesFromSheet(
-        token,
-        sheetInfo.spreadsheetId,
-        updatedSettings.riskPerTrade
-      );
+      const { realTrades: sheetReal, backTestTrades: sheetBt } =
+        await readAllTradesFromSheet(
+          token,
+          sheetInfo.spreadsheetId,
+          updatedSettings.defaultLotSize
+        );
 
-      if (sheetTrades.length > 0) {
+      if (sheetReal.length > 0 || sheetBt.length > 0) {
         markRealJournal();
-        setTrades(sheetTrades);
+        setRealTrades(sheetReal);
+        setBackTestTrades(sheetBt);
         setLastSyncedAt(new Date().toLocaleTimeString());
         setDriveStatus(
-          `Auto-linked Google Sheet "${sheetInfo.title}" and loaded ${sheetTrades.length} trades.`
+          `Auto-linked "${sheetInfo.title}" and loaded ${sheetReal.length} Real + ${sheetBt.length} BackTest trades.`
         );
         showToast(
-          `Loaded ${sheetTrades.length} trades from Google Sheet "${sheetInfo.title}".`
+          `Loaded ${sheetReal.length} Real & ${sheetBt.length} BackTest trades from Google Sheets.`
         );
       } else {
-        await pushAllToGoogle(trades, updatedSettings, token);
+        await pushAllToGoogle(
+          realTrades,
+          backTestTrades,
+          updatedSettings,
+          token
+        );
         setDriveStatus(
           sheetInfo.isNew
-            ? `Created & auto-linked Google Sheet "${sheetInfo.title}" + Drive folder!`
-            : `Linked Google Sheet "${sheetInfo.title}" and synced your current trades.`
+            ? `Created & auto-linked "${sheetInfo.title}" (Real & BackTest tabs) + Drive folder!`
+            : `Linked "${sheetInfo.title}" and synced your Real & BackTest trades.`
         );
-        showToast(`Auto-linked Google Sheet "${sheetInfo.title}" & Drive.`);
+        showToast(`Auto-linked Google Sheets (Real & BackTest) & Drive.`);
       }
     } catch (err) {
       const msg =
@@ -432,18 +522,22 @@ export function App() {
     setDriveError('');
     setDriveStatus('');
     try {
-      const sheetTrades = await readTradesFromSheet(
-        driveToken,
-        settings.spreadsheetId,
-        settings.riskPerTrade
-      );
+      const { realTrades: sheetReal, backTestTrades: sheetBt } =
+        await readAllTradesFromSheet(
+          driveToken,
+          settings.spreadsheetId,
+          settings.defaultLotSize
+        );
       markRealJournal();
-      setTrades(sheetTrades);
+      setRealTrades(sheetReal);
+      setBackTestTrades(sheetBt);
       setLastSyncedAt(new Date().toLocaleTimeString());
       setDriveStatus(
-        `Read ${sheetTrades.length} trades from Google Sheet "${settings.spreadsheetTitle}".`
+        `Read ${sheetReal.length} Real & ${sheetBt.length} BackTest trades from "${settings.spreadsheetTitle}".`
       );
-      showToast(`Loaded ${sheetTrades.length} trades from Google Sheets.`);
+      showToast(
+        `Loaded ${sheetReal.length} Real & ${sheetBt.length} BackTest trades.`
+      );
     } catch (err) {
       setDriveError(
         err instanceof Error
@@ -461,11 +555,11 @@ export function App() {
     setDriveError('');
     setDriveStatus('');
     try {
-      await pushAllToGoogle(trades, settings, driveToken);
+      await pushAllToGoogle(realTrades, backTestTrades, settings, driveToken);
       setDriveStatus(
-        `Synced ${trades.length} trades to Google Sheet and Excel backup to Google Drive.`
+        `Synced ${realTrades.length} Real + ${backTestTrades.length} BackTest trades to Google Sheets & Drive.`
       );
-      showToast('Synced to Google Sheets & Drive.');
+      showToast('Synced Real & BackTest sheets to Google.');
     } catch (err) {
       setDriveError(
         err instanceof Error ? err.message : 'Failed to sync to Google.'
@@ -501,23 +595,62 @@ export function App() {
                 </span>
               </div>
               <p className="text-[11px] text-slate-400">
-                Auto R:R from Entry/SL/TP • Google Sheets &amp; Drive Screenshots • Excel Backup
+                Lot Size Auto-Calc • 9-Point Checklist • Real &amp; BackTest Sheets
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Primary Prominent Add Trade Button */}
+            {/* Real / BackTest Mode Switch */}
+            <div
+              className="flex items-center rounded-lg border border-slate-700 bg-[#0b0f17] p-0.5 text-xs"
+              role="group"
+              aria-label="Journal Mode"
+            >
+              <button
+                type="button"
+                onClick={() => setMode('Real')}
+                className={`rounded-md px-3 py-1.5 font-semibold transition ${
+                  mode === 'Real'
+                    ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Real ({realTrades.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('BackTest')}
+                className={`rounded-md px-3 py-1.5 font-semibold transition ${
+                  mode === 'BackTest'
+                    ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                BackTest ({backTestTrades.length})
+              </button>
+            </div>
+
+            {/* 2 Clear Buttons: Current Trade & Past */}
+            <button
+              type="button"
+              onClick={openCurrentTradeDrop}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-bold text-slate-950 shadow-sm transition hover:bg-amber-400"
+            >
+              <Zap className="h-3.5 w-3.5" />
+              Current Trade
+            </button>
+
             <button
               type="button"
               onClick={() => {
                 setEditingTrade(null);
-                setIsTradeModalOpen(true);
+                setIsPastModalOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 shadow-sm transition hover:bg-amber-400"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-600 bg-[#182133] px-3.5 py-2 text-xs font-bold text-slate-100 transition hover:border-amber-500/60"
             >
-              <Plus className="h-4 w-4" />
-              Add XAUUSD Trade
+              <History className="h-3.5 w-3.5 text-amber-400" />
+              Past
             </button>
 
             {/* Quick Read from Google Sheet when connected */}
@@ -526,7 +659,7 @@ export function App() {
                 type="button"
                 disabled={driveBusy}
                 onClick={handleReadFromSheet}
-                title="Refresh trades from linked Google Sheet"
+                title="Refresh Real & BackTest trades from Google Sheet"
                 className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-medium text-sky-300 transition hover:bg-sky-500/20 disabled:opacity-50"
               >
                 <RefreshCw
@@ -562,8 +695,10 @@ export function App() {
             <button
               type="button"
               onClick={() => {
-                downloadExcelFile(trades, settings);
-                showToast('Downloaded Excel (.xlsx) workbook.');
+                downloadExcelFile(realTrades, backTestTrades, settings);
+                showToast(
+                  'Downloaded Excel (.xlsx) with Real & BackTest sheets.'
+                );
               }}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-[#131a29] px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-emerald-500/50 hover:text-emerald-300"
             >
@@ -588,7 +723,7 @@ export function App() {
               Import Excel
             </button>
 
-            {/* Risk / Settings button */}
+            {/* Settings */}
             <button
               type="button"
               onClick={() => setIsDriveModalOpen(true)}
@@ -596,10 +731,7 @@ export function App() {
               className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-[#131a29] px-2.5 py-1.5 text-xs text-slate-300 hover:border-slate-500"
             >
               <Settings className="h-3.5 w-3.5" />
-              <span>
-                1R={settings.currency}
-                {settings.riskPerTrade}
-              </span>
+              <span>Lot:{settings.defaultLotSize}</span>
             </button>
           </div>
         </div>
@@ -607,13 +739,27 @@ export function App() {
 
       {/* Main Content */}
       <main className="mx-auto max-w-[1440px] space-y-5 px-4 py-5 sm:px-6">
+        {/* Big Clickable Current Trade Bar + Drop Window */}
+        <div ref={currentBarRef}>
+          <CurrentTradeBar
+            isOpen={isCurrentDropOpen}
+            onToggleOpen={() => setIsCurrentDropOpen((o) => !o)}
+            mode={mode}
+            defaultLotSize={settings.defaultLotSize}
+            currency={settings.currency}
+            isDriveConnected={isGoogleConnected}
+            onSaveTrade={handleSaveTrade}
+          />
+        </div>
+
         {/* Sample Data Notice */}
         {isSampleMode && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
             <div className="flex items-center gap-2">
               <FileSpreadsheet className="h-4 w-4 text-amber-400" />
               <span>
-                Showing <strong>{trades.length} sample XAUUSD trades</strong> so you can preview the analytics. Click any trade to see its details, or clear sample data to start your own Gold journal.
+                Showing sample <strong>Real ({realTrades.length})</strong> and{' '}
+                <strong>BackTest ({backTestTrades.length})</strong> XAUUSD trades. Switch between Real &amp; BackTest at the top, or clear sample data anytime.
               </span>
             </div>
             <button
@@ -628,7 +774,7 @@ export function App() {
         )}
 
         {/* Navigation Tabs */}
-        <div className="border-b border-slate-800/90">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/90">
           <nav className="-mb-px flex gap-6 overflow-x-auto">
             {tabs.map((tab) => {
               const isActive = activeTab === tab.key;
@@ -648,12 +794,22 @@ export function App() {
               );
             })}
           </nav>
+
+          <span
+            className={`mb-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+              mode === 'Real'
+                ? 'bg-emerald-500/15 text-emerald-300'
+                : 'bg-sky-500/15 text-sky-300'
+            }`}
+          >
+            Active Sheet: {mode}
+          </span>
         </div>
 
         {/* 16-Card KPI Dashboard Grid */}
         <KpiGrid
           analytics={analytics}
-          riskPerTrade={settings.riskPerTrade}
+          mode={mode}
           currency={settings.currency}
           showExplanations={showExplanations}
           onToggleExplanations={() => setShowExplanations((s) => !s)}
@@ -662,16 +818,17 @@ export function App() {
         {/* Active Tab View */}
         {activeTab === 'trades' && (
           <TradesTab
-            trades={trades}
+            trades={activeTrades}
             currency={settings.currency}
-            onAddTrade={() => {
+            onOpenCurrentTrade={openCurrentTradeDrop}
+            onOpenPastTrade={() => {
               setEditingTrade(null);
-              setIsTradeModalOpen(true);
+              setIsPastModalOpen(true);
             }}
             onSelectTrade={(trade) => setSelectedTradeId(trade.id)}
             onEditTrade={(trade) => {
               setEditingTrade(trade);
-              setIsTradeModalOpen(true);
+              setIsPastModalOpen(true);
             }}
             onDeleteTrade={handleDeleteTrade}
           />
@@ -683,37 +840,37 @@ export function App() {
           <EquityCurveTab
             analytics={analytics}
             currency={settings.currency}
-            riskPerTrade={settings.riskPerTrade}
           />
         )}
 
         {activeTab === 'calendar' && (
           <CalendarTab
-            trades={trades}
+            trades={activeTrades}
             currency={settings.currency}
-            riskPerTrade={settings.riskPerTrade}
             onSelectTrade={(trade) => setSelectedTradeId(trade.id)}
           />
         )}
       </main>
 
-      {/* Add / Edit Trade Modal */}
-      {isTradeModalOpen && (
+      {/* Past / Edit Trade Modal */}
+      {isPastModalOpen && (
         <TradeModal
-          key={editingTrade?.id ?? 'new'}
+          key={editingTrade?.id ?? 'new-past'}
           editingTrade={editingTrade}
-          defaultRisk={settings.riskPerTrade}
+          mode={mode}
+          initialCategory="Past"
+          defaultLotSize={settings.defaultLotSize}
           currency={settings.currency}
           isDriveConnected={isGoogleConnected}
           onClose={() => {
-            setIsTradeModalOpen(false);
+            setIsPastModalOpen(false);
             setEditingTrade(null);
           }}
           onSave={handleSaveTrade}
         />
       )}
 
-      {/* Trade Detail Modal (Notes + Uploaded Drive Image) */}
+      {/* Trade Detail Modal */}
       {selectedTrade && (
         <TradeDetailModal
           trade={selectedTrade}
@@ -723,7 +880,7 @@ export function App() {
           onEdit={(t) => {
             setSelectedTradeId(null);
             setEditingTrade(t);
-            setIsTradeModalOpen(true);
+            setIsPastModalOpen(true);
           }}
           onDelete={(id) => {
             handleDeleteTrade(id);

@@ -1,7 +1,15 @@
 import * as XLSX from 'xlsx';
-import type { Direction, JournalSettings, Trade } from '../types/trade';
+import type {
+  Direction,
+  JournalMode,
+  JournalSettings,
+  Trade,
+  TradeCategory,
+} from '../types/trade';
 import {
   calculatePlannedRRR,
+  calculateRiskDollars,
+  calculateSlPips,
   computeAnalytics,
   getOutcome,
   sortTradesChronologically,
@@ -11,104 +19,92 @@ interface ExcelTradeRow {
   ID: string;
   Date: string;
   Pair: string;
+  Mode: string;
+  Category: string;
   Direction: string;
   Setup: string;
   EntryPrice: number;
   StopLoss: number;
   TakeProfit: number;
   ExitPrice: number;
+  LotSize: number;
+  SLPips: number;
   PlannedRRR: number;
   RiskAmount: number;
   RMultiple: number;
   PnL: number;
   Outcome: string;
+  Checklist: string;
   Notes: string;
   ImageDriveFileId: string;
   ImageDriveUrl: string;
   ImageFileName: string;
 }
 
-export function buildWorkbook(
-  trades: Trade[],
-  settings: JournalSettings
-): XLSX.WorkBook {
+function tradesToSheetRows(trades: Trade[]): ExcelTradeRow[] {
   const ordered = sortTradesChronologically(trades);
-  const analytics = computeAnalytics(ordered, settings.riskPerTrade);
+  if (ordered.length === 0) {
+    return [
+      {
+        ID: '',
+        Date: '',
+        Pair: 'XAUUSD',
+        Mode: '',
+        Category: '',
+        Direction: 'Long',
+        Setup: '',
+        EntryPrice: 0,
+        StopLoss: 0,
+        TakeProfit: 0,
+        ExitPrice: 0,
+        LotSize: 0.1,
+        SLPips: 0,
+        PlannedRRR: 0,
+        RiskAmount: 0,
+        RMultiple: 0,
+        PnL: 0,
+        Outcome: '',
+        Checklist: '',
+        Notes: '',
+        ImageDriveFileId: '',
+        ImageDriveUrl: '',
+        ImageFileName: '',
+      },
+    ];
+  }
 
-  const tradeRows: ExcelTradeRow[] = ordered.map((t) => ({
+  return ordered.map((t) => ({
     ID: t.id,
     Date: t.date,
     Pair: 'XAUUSD',
+    Mode: t.mode,
+    Category: t.tradeCategory,
     Direction: t.direction,
     Setup: t.setup || '',
     EntryPrice: t.entryPrice,
     StopLoss: t.stopLoss,
     TakeProfit: t.takeProfit,
     ExitPrice: t.exitPrice,
+    LotSize: Number(t.lotSize.toFixed(2)),
+    SLPips: Number(t.slPips.toFixed(1)),
     PlannedRRR: Number(t.plannedRRR.toFixed(2)),
     RiskAmount: Number(t.riskAmount.toFixed(2)),
     RMultiple: Number(t.rMultiple.toFixed(4)),
     PnL: Number(t.pnl.toFixed(2)),
     Outcome: getOutcome(t.rMultiple),
+    Checklist: t.checklist.join(', '),
     Notes: t.notes || '',
     ImageDriveFileId: t.imageDriveFileId || '',
     ImageDriveUrl: t.imageDriveUrl || '',
     ImageFileName: t.imageFileName || '',
   }));
+}
 
-  const tradesSheet = XLSX.utils.json_to_sheet(
-    tradeRows.length > 0
-      ? tradeRows
-      : [
-          {
-            ID: '',
-            Date: '',
-            Pair: 'XAUUSD',
-            Direction: 'Long',
-            Setup: '',
-            EntryPrice: 0,
-            StopLoss: 0,
-            TakeProfit: 0,
-            ExitPrice: 0,
-            PlannedRRR: 0,
-            RiskAmount: settings.riskPerTrade,
-            RMultiple: 0,
-            PnL: 0,
-            Outcome: '',
-            Notes: '',
-            ImageDriveFileId: '',
-            ImageDriveUrl: '',
-            ImageFileName: '',
-          },
-        ]
-  );
-
-  tradesSheet['!cols'] = [
-    { wch: 16 },
-    { wch: 18 },
-    { wch: 10 },
-    { wch: 10 },
-    { wch: 18 },
-    { wch: 12 },
-    { wch: 12 },
-    { wch: 12 },
-    { wch: 12 },
-    { wch: 12 },
-    { wch: 12 },
-    { wch: 12 },
-    { wch: 12 },
-    { wch: 12 },
-    { wch: 36 },
-    { wch: 24 },
-    { wch: 32 },
-    { wch: 20 },
-  ];
-
-  const analyticsRows = [
-    { Metric: 'Trades (XAUUSD)', Value: analytics.totalTrades },
-    { Metric: 'Wins', Value: analytics.wins },
-    { Metric: 'Losses', Value: analytics.losses },
-    { Metric: 'Breakevens', Value: analytics.breakevens },
+function buildAnalyticsRows(trades: Trade[], label: string) {
+  const analytics = computeAnalytics(trades);
+  return [
+    { Metric: `Trades (${label} XAUUSD)`, Value: analytics.totalTrades },
+    { Metric: 'Wins / Losses', Value: `${analytics.wins} / ${analytics.losses}` },
     { Metric: 'Win Rate (%)', Value: Number(analytics.winRate.toFixed(2)) },
     { Metric: 'Expected R / Trade', Value: Number(analytics.expectedR.toFixed(3)) },
     { Metric: 'Avg Win R', Value: Number(analytics.avgWinR.toFixed(3)) },
@@ -142,23 +138,73 @@ export function buildWorkbook(
       Value: `${analytics.maxLossStreakCount} (${analytics.maxLossStreakR.toFixed(2)}R)`,
     },
     {
-      Metric: `Total Return (at ${settings.riskPerTrade}/trade)`,
-      Value: Number(analytics.totalReturnAtFixedRisk.toFixed(2)),
+      Metric: 'Total Return (Actual Lot P&L)',
+      Value: Number(analytics.actualTotalPnl.toFixed(2)),
     },
   ];
-  const analyticsSheet = XLSX.utils.json_to_sheet(analyticsRows);
-  analyticsSheet['!cols'] = [{ wch: 34 }, { wch: 22 }];
+}
+
+const TRADE_COL_WIDTHS = [
+  { wch: 16 },
+  { wch: 18 },
+  { wch: 10 },
+  { wch: 10 },
+  { wch: 10 },
+  { wch: 10 },
+  { wch: 18 },
+  { wch: 12 },
+  { wch: 12 },
+  { wch: 12 },
+  { wch: 12 },
+  { wch: 10 },
+  { wch: 10 },
+  { wch: 12 },
+  { wch: 12 },
+  { wch: 12 },
+  { wch: 12 },
+  { wch: 12 },
+  { wch: 36 },
+  { wch: 36 },
+  { wch: 24 },
+  { wch: 32 },
+  { wch: 20 },
+];
+
+export function buildWorkbook(
+  realTrades: Trade[],
+  backTestTrades: Trade[],
+  settings: JournalSettings
+): XLSX.WorkBook {
+  const realSheet = XLSX.utils.json_to_sheet(tradesToSheetRows(realTrades));
+  realSheet['!cols'] = TRADE_COL_WIDTHS;
+
+  const backTestSheet = XLSX.utils.json_to_sheet(
+    tradesToSheetRows(backTestTrades)
+  );
+  backTestSheet['!cols'] = TRADE_COL_WIDTHS;
+
+  const realAnalyticsSheet = XLSX.utils.json_to_sheet(
+    buildAnalyticsRows(realTrades, 'Real')
+  );
+  realAnalyticsSheet['!cols'] = [{ wch: 34 }, { wch: 22 }];
+
+  const backTestAnalyticsSheet = XLSX.utils.json_to_sheet(
+    buildAnalyticsRows(backTestTrades, 'BackTest')
+  );
+  backTestAnalyticsSheet['!cols'] = [{ wch: 34 }, { wch: 22 }];
 
   const settingsSheet = XLSX.utils.json_to_sheet([
-    { Key: 'riskPerTrade', Value: settings.riskPerTrade },
+    { Key: 'defaultLotSize', Value: settings.defaultLotSize },
     { Key: 'currency', Value: settings.currency },
     { Key: 'spreadsheetId', Value: settings.spreadsheetId },
   ]);
   settingsSheet['!cols'] = [{ wch: 20 }, { wch: 38 }];
 
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, tradesSheet, 'Trades');
-  XLSX.utils.book_append_sheet(wb, analyticsSheet, 'Analytics');
+  XLSX.utils.book_append_sheet(wb, realSheet, 'Real');
+  XLSX.utils.book_append_sheet(wb, backTestSheet, 'BackTest');
+  XLSX.utils.book_append_sheet(wb, realAnalyticsSheet, 'Real_Analytics');
+  XLSX.utils.book_append_sheet(wb, backTestAnalyticsSheet, 'BackTest_Analytics');
   XLSX.utils.book_append_sheet(wb, settingsSheet, 'Settings');
   return wb;
 }
@@ -168,10 +214,11 @@ export function workbookToArrayBuffer(wb: XLSX.WorkBook): ArrayBuffer {
 }
 
 export function downloadExcelFile(
-  trades: Trade[],
+  realTrades: Trade[],
+  backTestTrades: Trade[],
   settings: JournalSettings
 ): void {
-  const wb = buildWorkbook(trades, settings);
+  const wb = buildWorkbook(realTrades, backTestTrades, settings);
   const dateStr = new Date().toISOString().slice(0, 10);
   const baseName =
     settings.driveFileName.replace(/\.xlsx$/i, '') || 'xauusd-trading-journal';
@@ -183,23 +230,14 @@ function parseDirection(val: unknown): Direction {
   return str === 'short' || str === 'sell' ? 'Short' : 'Long';
 }
 
-export function parseWorkbookBuffer(buffer: ArrayBuffer): {
-  trades: Trade[];
-  riskPerTrade?: number;
-  currency?: string;
-} {
-  const wb = XLSX.read(buffer, { type: 'array' });
-  const sheetName =
-    wb.SheetNames.find((n) => n.toLowerCase() === 'trades') ?? wb.SheetNames[0];
-
-  if (!sheetName) {
-    throw new Error('The Excel file does not contain any readable sheets.');
-  }
-
-  const sheet = wb.Sheets[sheetName];
+function parseSheetRows(
+  sheet: XLSX.WorkSheet,
+  forcedMode: JournalMode,
+  defaultLotSize: number
+): Trade[] {
   const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet);
-
   const trades: Trade[] = [];
+
   rawRows.forEach((row, index) => {
     const dateVal = row.Date ?? row.date ?? row.Time ?? row.time;
     const entryPrice = Number(row.EntryPrice ?? row.Entry ?? 0);
@@ -210,22 +248,29 @@ export function parseWorkbookBuffer(buffer: ArrayBuffer): {
 
     const rVal = row.RMultiple ?? row.R ?? row.rMultiple ?? row['R-Multiple'];
     const pnlVal = row.PnL ?? row.pnl ?? row.Profit ?? row.Return;
-    const riskVal = row.RiskAmount ?? row.Risk ?? row.riskAmount ?? 500;
+    const lotVal = Number(row.LotSize ?? row.Lot ?? row.Lots ?? defaultLotSize);
+    const lotSize = Number.isFinite(lotVal) && lotVal > 0 ? lotVal : defaultLotSize;
 
     if (!dateVal && (rVal === undefined || rVal === '') && entryPrice === 0) {
       return;
     }
 
-    const riskAmount = Number(riskVal) > 0 ? Number(riskVal) : 500;
+    const slPips =
+      Number(row.SLPips) > 0
+        ? Number(row.SLPips)
+        : calculateSlPips(entryPrice, stopLoss);
+    const riskAmount =
+      Number(row.RiskAmount ?? row.Risk) > 0
+        ? Number(row.RiskAmount ?? row.Risk)
+        : calculateRiskDollars(entryPrice, stopLoss, lotSize);
+
     let rMultiple = Number(rVal);
     let pnl = Number(pnlVal);
-
-    if (!Number.isFinite(rMultiple) && Number.isFinite(pnl)) {
+    if (!Number.isFinite(rMultiple) && Number.isFinite(pnl) && riskAmount > 0) {
       rMultiple = pnl / riskAmount;
     } else if (Number.isFinite(rMultiple) && !Number.isFinite(pnl)) {
       pnl = rMultiple * riskAmount;
     }
-
     if (!Number.isFinite(rMultiple)) return;
 
     let normalizedDate = new Date().toISOString().slice(0, 16);
@@ -243,24 +288,41 @@ export function parseWorkbookBuffer(buffer: ArrayBuffer): {
       normalizedDate = String(dateVal).trim();
     }
 
-    const computedPlanned =
+    const plannedRRR =
       calculatePlannedRRR(direction, entryPrice, stopLoss, takeProfit) ??
       (Number(row.PlannedRRR) || Math.max(0, rMultiple));
 
+    const categoryRaw = String(row.Category ?? '').trim().toLowerCase();
+    const tradeCategory: TradeCategory =
+      categoryRaw === 'current' ? 'Current' : 'Past';
+
+    const checklistStr = String(row.Checklist ?? '').trim();
+    const checklist = checklistStr
+      ? checklistStr
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+
     trades.push({
-      id: String(row.ID ?? row.id ?? `import-${Date.now()}-${index}`),
+      id: String(row.ID ?? row.id ?? `import-${forcedMode}-${Date.now()}-${index}`),
       date: normalizedDate,
       pair: 'XAUUSD',
+      mode: forcedMode,
+      tradeCategory,
       direction,
       setup: String(row.Setup ?? row.Strategy ?? row.setup ?? '').trim(),
       entryPrice,
       stopLoss,
       takeProfit,
       exitPrice,
-      plannedRRR: Number(computedPlanned.toFixed(2)),
-      riskAmount,
+      lotSize,
+      slPips: Number(slPips.toFixed(1)),
+      plannedRRR: Number(plannedRRR.toFixed(2)),
+      riskAmount: Number(riskAmount.toFixed(2)),
       rMultiple,
       pnl: Number.isFinite(pnl) ? pnl : rMultiple * riskAmount,
+      checklist,
       notes: String(row.Notes ?? row.notes ?? '').trim(),
       imageDriveFileId: String(row.ImageDriveFileId ?? '').trim() || undefined,
       imageDriveUrl: String(row.ImageDriveUrl ?? '').trim() || undefined,
@@ -268,7 +330,38 @@ export function parseWorkbookBuffer(buffer: ArrayBuffer): {
     });
   });
 
-  let riskPerTrade: number | undefined;
+  return trades;
+}
+
+export function parseWorkbookBuffer(
+  buffer: ArrayBuffer,
+  defaultLotSize = 0.1
+): {
+  realTrades: Trade[];
+  backTestTrades: Trade[];
+  defaultLotSize?: number;
+  currency?: string;
+} {
+  const wb = XLSX.read(buffer, { type: 'array' });
+  if (wb.SheetNames.length === 0) {
+    throw new Error('The Excel file does not contain any readable sheets.');
+  }
+
+  const realSheetName =
+    wb.SheetNames.find((n) => n.toLowerCase() === 'real') ??
+    wb.SheetNames.find((n) => n.toLowerCase() === 'trades');
+  const backTestSheetName = wb.SheetNames.find(
+    (n) => n.toLowerCase() === 'backtest'
+  );
+
+  const realTrades = realSheetName
+    ? parseSheetRows(wb.Sheets[realSheetName], 'Real', defaultLotSize)
+    : [];
+  const backTestTrades = backTestSheetName
+    ? parseSheetRows(wb.Sheets[backTestSheetName], 'BackTest', defaultLotSize)
+    : [];
+
+  let parsedLotSize: number | undefined;
   let currency: string | undefined;
   const settingsSheetName = wb.SheetNames.find(
     (n) => n.toLowerCase() === 'settings'
@@ -278,8 +371,8 @@ export function parseWorkbookBuffer(buffer: ArrayBuffer): {
       wb.Sheets[settingsSheetName]
     );
     for (const r of settingsRows) {
-      if (r.Key === 'riskPerTrade' && Number(r.Value) > 0) {
-        riskPerTrade = Number(r.Value);
+      if (r.Key === 'defaultLotSize' && Number(r.Value) > 0) {
+        parsedLotSize = Number(r.Value);
       }
       if (r.Key === 'currency' && typeof r.Value === 'string') {
         currency = r.Value;
@@ -287,5 +380,5 @@ export function parseWorkbookBuffer(buffer: ArrayBuffer): {
     }
   }
 
-  return { trades, riskPerTrade, currency };
+  return { realTrades, backTestTrades, defaultLotSize: parsedLotSize, currency };
 }

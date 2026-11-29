@@ -8,10 +8,53 @@ import type {
   Trade,
 } from '../types/trade';
 
+// Standard XAUUSD contract: 1.00 lot = 100 oz ($100 per $1.00 move; 1 pip = $0.10 price move)
+export const XAUUSD_CONTRACT_SIZE = 100;
+export const MAX_ALLOWED_SL_PIPS = 70;
+
 export function getOutcome(rMultiple: number): Outcome {
   if (rMultiple > 0.0001) return 'Win';
   if (rMultiple < -0.0001) return 'Loss';
   return 'Breakeven';
+}
+
+export function calculateSlPips(entry: number, sl: number): number {
+  if (!Number.isFinite(entry) || !Number.isFinite(sl)) return 0;
+  return Math.abs(entry - sl) * 10;
+}
+
+export function calculateRiskDollars(
+  entry: number,
+  sl: number,
+  lotSize: number
+): number {
+  if (
+    !Number.isFinite(entry) ||
+    !Number.isFinite(sl) ||
+    !Number.isFinite(lotSize) ||
+    lotSize <= 0
+  ) {
+    return 0;
+  }
+  return Math.abs(entry - sl) * lotSize * XAUUSD_CONTRACT_SIZE;
+}
+
+export function calculatePnlDollars(
+  direction: Direction,
+  entry: number,
+  exit: number,
+  lotSize: number
+): number {
+  if (
+    !Number.isFinite(entry) ||
+    !Number.isFinite(exit) ||
+    !Number.isFinite(lotSize) ||
+    lotSize <= 0
+  ) {
+    return 0;
+  }
+  const diff = direction === 'Long' ? exit - entry : entry - exit;
+  return diff * lotSize * XAUUSD_CONTRACT_SIZE;
 }
 
 export function calculatePlannedRRR(
@@ -52,10 +95,7 @@ export function sortTradesChronologically(trades: Trade[]): Trade[] {
   });
 }
 
-export function computeAnalytics(
-  trades: Trade[],
-  riskPerTrade: number
-): JournalAnalytics {
+export function computeAnalytics(trades: Trade[]): JournalAnalytics {
   const ordered = sortTradesChronologically(trades);
   const totalTrades = ordered.length;
 
@@ -80,8 +120,8 @@ export function computeAnalytics(
       maxWinStreakR: 0,
       maxLossStreakCount: 0,
       maxLossStreakR: 0,
-      totalReturnAtFixedRisk: 0,
       actualTotalPnl: 0,
+      avgRiskDollars: 0,
       currentStreak: null,
       streaks: [],
       equityCurve: [],
@@ -98,6 +138,7 @@ export function computeAnalytics(
   let grossLossR = 0;
   let totalR = 0;
   let actualTotalPnl = 0;
+  let totalRiskDollars = 0;
   let bestTradeR = -Infinity;
   let worstTradeR = Infinity;
 
@@ -125,11 +166,13 @@ export function computeAnalytics(
 
   ordered.forEach((trade, idx) => {
     const r = Number(trade.rMultiple) || 0;
-    const pnl = Number(trade.pnl) || r * riskPerTrade;
+    const pnl = Number(trade.pnl) || 0;
+    const riskDollars = Number(trade.riskAmount) || 0;
     const outcome = getOutcome(r);
 
     totalR += r;
     actualTotalPnl += pnl;
+    totalRiskDollars += riskDollars;
     if (r > bestTradeR) bestTradeR = r;
     if (r < worstTradeR) worstTradeR = r;
 
@@ -271,8 +314,6 @@ export function computeAnalytics(
   const profitFactor =
     absGrossLoss > 0 ? grossWinR / absGrossLoss : grossWinR > 0 ? Infinity : 0;
 
-  const totalReturnAtFixedRisk = totalR * riskPerTrade;
-
   const setupStats: SetupStats[] = Array.from(setupMap.entries())
     .map(([setup, data]) => {
       const pf =
@@ -315,8 +356,8 @@ export function computeAnalytics(
     maxWinStreakR,
     maxLossStreakCount,
     maxLossStreakR,
-    totalReturnAtFixedRisk,
     actualTotalPnl,
+    avgRiskDollars: totalRiskDollars / totalTrades,
     currentStreak: streaks.length > 0 ? streaks[streaks.length - 1] : null,
     streaks,
     equityCurve,

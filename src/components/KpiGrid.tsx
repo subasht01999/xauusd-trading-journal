@@ -1,10 +1,10 @@
 import { HelpCircle, Sparkles } from 'lucide-react';
 import { useState } from 'react';
-import type { JournalAnalytics } from '../types/trade';
+import type { JournalAnalytics, JournalMode } from '../types/trade';
 
 interface KpiGridProps {
   analytics: JournalAnalytics;
-  riskPerTrade: number;
+  mode: JournalMode;
   currency: string;
   showExplanations: boolean;
   onToggleExplanations: () => void;
@@ -21,7 +21,7 @@ interface KpiCardItem {
 
 export function KpiGrid({
   analytics,
-  riskPerTrade,
+  mode,
   currency,
   showExplanations,
   onToggleExplanations,
@@ -43,10 +43,9 @@ export function KpiGrid({
 
   const cards: KpiCardItem[] = [
     {
-      label: 'TRADES (XAUUSD)',
+      label: `TRADES (${mode.toUpperCase()} • XAUUSD)`,
       value: String(analytics.totalTrades),
-      explanation:
-        'Total number of closed Gold (XAUUSD) trades in your journal. A larger sample (30+ trades) gives more reliable statistics.',
+      explanation: `Total number of closed ${mode} Gold (XAUUSD) trades. Switch between Real and BackTest at the top to compare live vs backtested results.`,
     },
     {
       label: 'WINS / LOSSES',
@@ -87,7 +86,7 @@ export function KpiGrid({
       label: 'AVG WIN R',
       value: analytics.avgWinR.toFixed(3),
       explanation:
-        'Average reward on winning trades expressed in Risk units (R). For example, 2.50R means your average winner makes 2.5× your initial risk.',
+        'Average reward on winning trades expressed in Risk units (R). For example, 3.00R means your average winner makes 3× your initial risk.',
     },
     {
       label: 'AVG LOSS R',
@@ -99,7 +98,7 @@ export function KpiGrid({
       label: 'RRR RATIO (RISK:REWARD)',
       value: rrrDisplay,
       explanation:
-        'Ratio of your Average Win to your Average Loss. A 1:2.50 ratio means your average winning trade is 2.50× larger than your average losing trade.',
+        'Ratio of your Average Win to your Average Loss. A 1:3.00 ratio means your average winning trade is 3.00× larger than your average losing trade.',
     },
     {
       label: 'BREAKEVEN WIN RATE NEEDED',
@@ -111,7 +110,7 @@ export function KpiGrid({
       label: 'BEST TRADE (R)',
       value: analytics.bestTradeR.toFixed(2),
       explanation:
-        'Highest single-trade R-multiple achieved on XAUUSD. Click that trade to review its chart image and notes.',
+        'Highest single-trade R-multiple achieved on XAUUSD. Click that trade to review its checklist, notes, and chart image.',
     },
     {
       label: 'WORST TRADE (R)',
@@ -155,7 +154,7 @@ export function KpiGrid({
       label: 'MAX DRAWDOWN (R)',
       value: analytics.maxDrawdownR.toFixed(2),
       explanation:
-        'Largest peak-to-trough drop in cumulative R. Knowing this helps you size risk so a normal losing run will not hurt your account.',
+        'Largest peak-to-trough drop in cumulative R. Knowing this helps you size lot size so a normal losing run will not hurt your account.',
     },
     {
       label: 'WIN STREAK',
@@ -167,18 +166,18 @@ export function KpiGrid({
       label: 'LOSS STREAK',
       value: `${analytics.maxLossStreakCount} (${analytics.maxLossStreakR.toFixed(2)}R)`,
       explanation:
-        'Longest consecutive losing streak and total R lost during it. Expect streaks like this naturally—keep risk consistent.',
+        'Longest consecutive losing streak and total R lost during it. Expect streaks like this naturally—keep lot sizing consistent.',
     },
     {
-      label: `TOTAL RETURN (AT ${riskPerTrade}/TRADE)`,
-      value: analytics.totalReturnAtFixedRisk.toFixed(2),
+      label: 'TOTAL RETURN (LOT P&L)',
+      value: analytics.actualTotalPnl.toFixed(2),
       valueClass:
-        analytics.totalReturnAtFixedRisk > 0
+        analytics.actualTotalPnl > 0
           ? 'text-emerald-400'
-          : analytics.totalReturnAtFixedRisk < 0
+          : analytics.actualTotalPnl < 0
             ? 'text-rose-400'
             : 'text-slate-200',
-      explanation: `Simulated net return (${currency}) if you risked a fixed ${currency}${riskPerTrade} on every XAUUSD trade: Total R × ${riskPerTrade}.`,
+      explanation: `Actual net P&L (${currency}) calculated from the Lot Size, Entry, and Exit prices of your ${mode} XAUUSD trades.`,
     },
   ];
 
@@ -249,26 +248,25 @@ export function KpiGrid({
             <Sparkles className="h-4 w-4 shrink-0 text-amber-400" />
             {analytics.totalTrades === 0 ? (
               <span>
-                Add your first <strong>XAUUSD (Gold)</strong> trade to see
-                plain-English insights about your win rate, Risk:Reward edge,
-                and drawdown.
+                Add your first <strong>{mode} XAUUSD (Gold)</strong> trade using the{' '}
+                <strong>Current Trade</strong> bar above or the{' '}
+                <strong>Past Trade</strong> button.
               </span>
             ) : (
               <span>
                 <strong className="text-slate-100">
-                  {hasEdge ? 'Positive Gold Edge:' : 'Needs Tuning:'}
+                  {hasEdge ? `Positive ${mode} Edge:` : `${mode} Needs Tuning:`}
                 </strong>{' '}
                 You win{' '}
                 <strong className="text-slate-100">
                   {analytics.winRate.toFixed(1)}%
                 </strong>{' '}
-                of trades vs{' '}
+                vs{' '}
                 <strong className="text-slate-100">
                   {analytics.breakevenWinRate.toFixed(1)}%
                 </strong>{' '}
-                needed to break even at your{' '}
-                <strong className="text-slate-100">{rrrDisplay}</strong>{' '}
-                Risk:Reward. Expectancy is{' '}
+                breakeven at <strong className="text-slate-100">{rrrDisplay}</strong>{' '}
+                R:R. Expectancy is{' '}
                 <strong
                   className={
                     analytics.expectedR >= 0
@@ -279,11 +277,8 @@ export function KpiGrid({
                   {analytics.expectedR >= 0 ? '+' : ''}
                   {analytics.expectedR.toFixed(3)}R
                 </strong>{' '}
-                ({analytics.expectedR * riskPerTrade >= 0 ? '+' : '-'}
-                {currency}
-                {Math.abs(analytics.expectedR * riskPerTrade).toFixed(0)} per
-                trade at {currency}
-                {riskPerTrade} risk).
+                (avg risk {currency}
+                {analytics.avgRiskDollars.toFixed(2)}/trade).
               </span>
             )}
           </div>
@@ -303,27 +298,23 @@ export function KpiGrid({
                 1. Win Rate vs Breakeven
               </div>
               <p className="mt-1 text-slate-400">
-                You do not need a 50%+ win rate. If your average winner is 2.5×
-                your loser (1:2.5), you only need to win 28.6% to make money.
+                With a 1:3.00 Risk:Reward ratio, you only need a 25% win rate to break even. Anything higher creates net profit.
               </p>
             </div>
             <div className="rounded bg-[#161e2e] p-2.5">
               <div className="font-semibold text-amber-400">
-                2. Expected R / Trade
+                2. Lot Size &amp; 70 Pip Rule
               </div>
               <p className="mt-1 text-slate-400">
-                Your average outcome per XAUUSD trade in Risk units (R).
-                Multiply Expected R × your risk ({currency}
-                {riskPerTrade}) to see average profit per setup.
+                Lot size × SL distance automatically determines your dollar risk. Keeping SL ≤ 70 pips keeps risk tightly controlled on Gold.
               </p>
             </div>
             <div className="rounded bg-[#161e2e] p-2.5">
               <div className="font-semibold text-amber-400">
-                3. Profit Factor
+                3. Real vs BackTest Sheets
               </div>
               <p className="mt-1 text-slate-400">
-                Total winners ÷ Total losers. Above 1.0 means profitable. 1.25+
-                is healthy; 1.75+ is strong.
+                Keep forward-test / live trades in the Real sheet and historical chart practice in BackTest to verify your edge before risking real money.
               </p>
             </div>
             <div className="rounded bg-[#161e2e] p-2.5">
@@ -331,8 +322,7 @@ export function KpiGrid({
                 4. Max Drawdown &amp; Streaks
               </div>
               <p className="mt-1 text-slate-400">
-                Shows the worst losing dip you endured. Keeping risk per trade
-                consistent ensures you survive normal losing streaks calmly.
+                Tracks your worst losing dip in R so you can size lots safely to survive losing streaks calmly.
               </p>
             </div>
           </div>

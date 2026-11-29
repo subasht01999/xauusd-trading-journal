@@ -6,7 +6,6 @@ import { formatCurrency, getOutcome } from '../utils/analytics';
 interface CalendarTabProps {
   trades: Trade[];
   currency: string;
-  riskPerTrade: number;
   onSelectTrade: (trade: Trade) => void;
 }
 
@@ -34,7 +33,6 @@ function getLatestTradeYearMonth(trades: Trade[]): {
 export function CalendarTab({
   trades,
   currency,
-  riskPerTrade,
   onSelectTrade,
 }: CalendarTabProps) {
   const initialYM = getLatestTradeYearMonth(trades);
@@ -51,12 +49,12 @@ export function CalendarTab({
       const key = t.date.slice(0, 10);
       const entry = map.get(key) ?? { totalR: 0, totalPnl: 0, trades: [] };
       entry.totalR += t.rMultiple;
-      entry.totalPnl += t.rMultiple * riskPerTrade;
+      entry.totalPnl += t.pnl;
       entry.trades.push(t);
       map.set(key, entry);
     }
     return map;
-  }, [trades, riskPerTrade]);
+  }, [trades]);
 
   const firstDay = new Date(viewYear, viewMonth, 1);
   const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
@@ -64,6 +62,7 @@ export function CalendarTab({
 
   const monthPrefix = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}`;
   let monthlyR = 0;
+  let monthlyPnl = 0;
   let monthlyTrades = 0;
   let winDays = 0;
   let lossDays = 0;
@@ -71,6 +70,7 @@ export function CalendarTab({
   for (const [dayKey, info] of dayMap.entries()) {
     if (dayKey.startsWith(monthPrefix)) {
       monthlyR += info.totalR;
+      monthlyPnl += info.totalPnl;
       monthlyTrades += info.trades.length;
       if (info.totalR > 0.0001) winDays += 1;
       else if (info.totalR < -0.0001) lossDays += 1;
@@ -137,7 +137,7 @@ export function CalendarTab({
                 {monthlyR >= 0 ? '+' : ''}
                 {monthlyR.toFixed(2)}R
               </strong>{' '}
-              ({formatCurrency(monthlyR * riskPerTrade, currency)})
+              ({formatCurrency(monthlyPnl, currency)})
             </span>
             <span className="text-slate-400">
               Trades: <strong className="text-slate-200">{monthlyTrades}</strong>
@@ -240,7 +240,7 @@ export function CalendarTab({
         </h3>
         <p className="mb-4 text-xs text-slate-400">
           {selectedDayKey
-            ? 'Click any trade below to view its chart screenshot and notes.'
+            ? 'Click any trade below to view its chart screenshot, checklist, and notes.'
             : 'Select any highlighted day on the calendar to review that day’s trades.'}
         </p>
 
@@ -284,6 +284,9 @@ export function CalendarTab({
                         }`}
                       >
                         {t.direction}
+                      </span>
+                      <span className="text-[10px] text-slate-400">
+                        {t.lotSize.toFixed(2)}L
                       </span>
                       {hasImg && (
                         <ImageIcon className="h-3.5 w-3.5 text-amber-400" />

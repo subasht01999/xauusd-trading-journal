@@ -5,14 +5,9 @@ import { formatCurrency } from '../utils/analytics';
 interface EquityCurveTabProps {
   analytics: JournalAnalytics;
   currency: string;
-  riskPerTrade: number;
 }
 
-export function EquityCurveTab({
-  analytics,
-  currency,
-  riskPerTrade,
-}: EquityCurveTabProps) {
+export function EquityCurveTab({ analytics, currency }: EquityCurveTabProps) {
   const [unit, setUnit] = useState<'R' | 'currency'>('R');
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
@@ -26,6 +21,7 @@ export function EquityCurveTab({
     );
   }
 
+  let peakPnl = 0;
   const pointsWithOrigin: Array<{
     label: string;
     date: string;
@@ -35,14 +31,18 @@ export function EquityCurveTab({
     tradeR: number;
   }> = [
     { label: 'Start', date: 'Baseline', setup: '-', val: 0, dd: 0, tradeR: 0 },
-    ...equityCurve.map((pt: EquityPoint) => ({
-      label: `#${pt.index}`,
-      date: pt.date.slice(0, 10),
-      setup: pt.setup,
-      val: unit === 'R' ? pt.cumulativeR : pt.cumulativeR * riskPerTrade,
-      dd: unit === 'R' ? -pt.drawdownR : -pt.drawdownR * riskPerTrade,
-      tradeR: pt.tradeR,
-    })),
+    ...equityCurve.map((pt: EquityPoint) => {
+      if (pt.cumulativePnl > peakPnl) peakPnl = pt.cumulativePnl;
+      const ddPnl = peakPnl - pt.cumulativePnl;
+      return {
+        label: `#${pt.index}`,
+        date: pt.date.slice(0, 10),
+        setup: pt.setup,
+        val: unit === 'R' ? pt.cumulativeR : pt.cumulativePnl,
+        dd: unit === 'R' ? -pt.drawdownR : -ddPnl,
+        tradeR: pt.tradeR,
+      };
+    }),
   ];
 
   const width = 900;
@@ -106,7 +106,7 @@ export function EquityCurveTab({
               XAUUSD Cumulative Equity Curve &amp; Drawdown
             </h3>
             <p className="text-xs text-slate-400">
-              Track how your Gold account grows trade-by-trade and inspect drawdown periods.
+              Switch between R-Multiple and actual Lot Size P&amp;L ({currency}).
             </p>
           </div>
 
@@ -153,7 +153,7 @@ export function EquityCurveTab({
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                {currency} ({riskPerTrade}/R)
+                Lot P&amp;L ({currency})
               </button>
             </div>
           </div>
@@ -268,8 +268,7 @@ export function EquityCurveTab({
             <div className="mb-1 flex items-center justify-between px-1 text-[11px] text-slate-400">
               <span>UNDERWATER DRAWDOWN</span>
               <span className="text-rose-400">
-                Max Drawdown: -{analytics.maxDrawdownR.toFixed(2)}R (
-                -{formatCurrency(analytics.maxDrawdownR * riskPerTrade, currency)})
+                Max Drawdown: -{analytics.maxDrawdownR.toFixed(2)}R
               </span>
             </div>
             <svg viewBox={`0 0 ${width} ${ddHeight}`} className="w-full min-w-[540px]">
