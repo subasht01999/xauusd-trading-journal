@@ -203,6 +203,14 @@ export function App() {
 
   const activeTrades = mode === 'Real' ? realTrades : backTestTrades;
 
+  const suggestedEntryPrice = useMemo(() => {
+    if (activeTrades.length === 0) return 2740;
+    const latest = [...activeTrades].sort(
+      (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
+    )[0];
+    return latest?.entryPrice > 0 ? latest.entryPrice : 2740;
+  }, [activeTrades]);
+
   const analytics = useMemo(
     () => computeAnalytics(activeTrades),
     [activeTrades]
@@ -746,6 +754,7 @@ export function App() {
             onToggleOpen={() => setIsCurrentDropOpen((o) => !o)}
             mode={mode}
             defaultLotSize={settings.defaultLotSize}
+            suggestedEntryPrice={suggestedEntryPrice}
             currency={settings.currency}
             isDriveConnected={isGoogleConnected}
             onSaveTrade={handleSaveTrade}
@@ -860,6 +869,7 @@ export function App() {
           mode={mode}
           initialCategory="Past"
           defaultLotSize={settings.defaultLotSize}
+          suggestedEntryPrice={suggestedEntryPrice}
           currency={settings.currency}
           isDriveConnected={isGoogleConnected}
           onClose={() => {

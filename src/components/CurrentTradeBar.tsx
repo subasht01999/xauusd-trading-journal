@@ -4,13 +4,14 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronUp,
+  ClipboardPaste,
   ImagePlus,
   Square,
   Trash2,
   Upload,
   Zap,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   CHECKLIST_ITEMS,
   type Direction,
@@ -33,6 +34,7 @@ interface CurrentTradeBarProps {
   onToggleOpen: () => void;
   mode: JournalMode;
   defaultLotSize: number;
+  suggestedEntryPrice: number;
   currency: string;
   isDriveConnected: boolean;
   onSaveTrade: (
@@ -59,21 +61,38 @@ function getNowLocal(): string {
     .slice(0, 16);
 }
 
+function createCurrentTradeId(): string {
+  return `xau-cur-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function getDefaultLevels(entry: number, dir: Direction) {
+  const base = Number.isFinite(entry) && entry > 0 ? entry : 2740;
+  const sl = dir === 'Long' ? base - 5 : base + 5; // 50 pips
+  const tp = dir === 'Long' ? base + 15 : base - 15; // 150 pips (1:3)
+  return {
+    entry: base.toFixed(2),
+    sl: sl.toFixed(2),
+    tp: tp.toFixed(2),
+  };
+}
+
 export function CurrentTradeBar({
   isOpen,
   onToggleOpen,
   mode,
   defaultLotSize,
+  suggestedEntryPrice,
   currency,
   isDriveConnected,
   onSaveTrade,
 }: CurrentTradeBarProps) {
+  const initialLevels = getDefaultLevels(suggestedEntryPrice, 'Long');
   const [date, setDate] = useState(getNowLocal);
   const [direction, setDirection] = useState<Direction>('Long');
   const [lotSize, setLotSize] = useState(String(defaultLotSize));
-  const [entryPrice, setEntryPrice] = useState('');
-  const [stopLoss, setStopLoss] = useState('');
-  const [takeProfit, setTakeProfit] = useState('');
+  const [entryPrice, setEntryPrice] = useState(initialLevels.entry);
+  const [stopLoss, setStopLoss] = useState(initialLevels.sl);
+  const [takeProfit, setTakeProfit] = useState(initialLevels.tp);
   const [outcomeChoice, setOutcomeChoice] = useState<OutcomeChoice>('TP');
   const [customExitPrice, setCustomExitPrice] = useState('');
   const [setup, setSetup] = useState('');
@@ -82,6 +101,111 @@ export function CurrentTradeBar({
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreviewUrl, setImagePreviewUrl] = useState('');
   const [error, setError] = useState('');
+
+  const handleSelectImageFile = useCallback((file: File | undefined) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setError('Please paste or select a valid image (PNG, JPG, WEBP).');
+      return;
+    }
+    setError('');
+    const namedFile =
+      file.name && file.name !== 'image.png'
+        ? file
+        : new File([file], `xauusd-chart-${Date.now()}.png`, {
+            type: file.type || 'image/png',
+          });
+    setImageFile(namedFile);
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setImagePreviewUrl(reader.result);
+      }
+    };
+    reader.readAsDataURL(namedFile);
+  }, []);
+
+  // Global Ctrl+V paste listener when Current Trade drop window is open
+  useEffect(() => {
+    if (!isOpen) return;
+    function onWindowPaste(e: ClipboardEvent) {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of items) {
+        if (item.type.startsWith('image/')) {
+          const blob = item.getAsFile();
+          if (blob) {
+            e.preventDefault();
+            handleSelectImageFile(blob);
+            break;
+          }
+        }
+      }
+    }
+    window.addEventListener('paste', onWindowPaste);
+    return () => window.removeEventListener('paste', onWindowPaste);
+  }, [isOpen, handleSelectImageFile]);
+
+  async function handlePasteButtonClick() {
+    setError('');
+    if (!navigator.clipboard?.read) {
+      setError('Press Ctrl+V (Cmd+V on Mac) anywhere while this panel is open to paste your copied screenshot.');
+      return;
+    }
+    try {
+      const clipItems = await navigator.clipboard.read();
+      for (const clipItem of clipItems) {
+        const imgType = clipItem.types.find((t) => t.startsWith('image/'));
+        if (imgType) {
+          const blob = await clipItem.getType(imgType);
+          const file = new File([blob], `xauusd-chart-${Date.now()}.png`, {
+            type: imgType,
+          });
+          handleSelectImageFile(file);
+          return;
+        }
+      }
+      setError('No image found in clipboard. Copy a chart screenshot first, then paste.');
+    } catch {
+      setError('Press Ctrl+V directly anywhere in this window to paste your screenshot.');
+    }
+  }
+
+  function handleDirectionChange(nextDir: Direction) {
+    setDirection(nextDir);
+    const curEntry = Number(entryPrice);
+    const curSl = Number(stopLoss);
+    const curTp = Number(takeProfit);
+    if (
+      Number.isFinite(curEntry) &&
+      Number.isFinite(curSl) &&
+      Number.isFinite(curTp)
+    ) {
+      // Auto-flip SL & TP distances around Entry if switching side
+      const slDist = Math.abs(curEntry - curSl) || 5;
+      const tpDist = Math.abs(curTp - curEntry) || 15;
+      setStopLoss(
+        (nextDir === 'Long' ? curEntry - slDist : curEntry + slDist).toFixed(2)
+      );
+      setTakeProfit(
+        (nextDir === 'Long' ? curEntry + tpDist : curEntry - tpDist).toFixed(2)
+      );
+    }
+  }
+
+  function applyQuickPreset(slPipsVal: number, rrMultiple: number) {
+    const base = Number(entryPrice);
+    const entry = Number.isFinite(base) && base > 0 ? base : 2740;
+    const slDelta = slPipsVal / 10;
+    const tpDelta = slDelta * rrMultiple;
+    setEntryPrice(entry.toFixed(2));
+    setStopLoss(
+      (direction === 'Long' ? entry - slDelta : entry + slDelta).toFixed(2)
+    );
+    setTakeProfit(
+      (direction === 'Long' ? entry + tpDelta : entry - tpDelta).toFixed(2)
+    );
+  }
 
   const parsedEntry = Number(entryPrice);
   const parsedSl = Number(stopLoss);
@@ -98,7 +222,8 @@ export function CurrentTradeBar({
     hasEntrySl && takeProfit.trim() !== '' && Number.isFinite(parsedTp);
 
   const slPips = hasEntrySl ? calculateSlPips(parsedEntry, parsedSl) : 0;
-  const isSlWithinLimit = hasEntrySl && slPips > 0 && slPips <= MAX_ALLOWED_SL_PIPS;
+  const isSlWithinLimit =
+    hasEntrySl && slPips > 0 && slPips <= MAX_ALLOWED_SL_PIPS;
   const riskDollars = hasEntrySl
     ? calculateRiskDollars(parsedEntry, parsedSl, parsedLot)
     : 0;
@@ -161,28 +286,12 @@ export function CurrentTradeBar({
     );
   }
 
-  function handleSelectImageFile(file: File | undefined) {
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setError('Please select a valid image file (PNG, JPG, WEBP).');
-      return;
-    }
-    setError('');
-    setImageFile(file);
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setImagePreviewUrl(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
-  }
-
-  function resetForm() {
+  function resetForm(lastEntry: number, dir: Direction) {
+    const levels = getDefaultLevels(lastEntry, dir);
     setDate(getNowLocal());
-    setEntryPrice('');
-    setStopLoss('');
-    setTakeProfit('');
+    setEntryPrice(levels.entry);
+    setStopLoss(levels.sl);
+    setTakeProfit(levels.tp);
     setCustomExitPrice('');
     setSetup('');
     setNotes('');
@@ -221,7 +330,7 @@ export function CurrentTradeBar({
 
     const finalR = realizedR ?? 0;
     const trade: Trade = {
-      id: `xau-cur-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: createCurrentTradeId(),
       date,
       pair: 'XAUUSD',
       mode,
@@ -246,7 +355,7 @@ export function CurrentTradeBar({
     };
 
     onSaveTrade(trade, imageFile, false);
-    resetForm();
+    resetForm(parsedEntry, direction);
     onToggleOpen();
   }
 
@@ -254,7 +363,7 @@ export function CurrentTradeBar({
   const totalChecklist = CHECKLIST_ITEMS.length;
 
   return (
-    <div className="rounded-xl border border-amber-500/35 bg-[#121826] shadow-lg overflow-hidden">
+    <div className="overflow-hidden rounded-xl border border-amber-500/35 bg-[#121826] shadow-lg">
       {/* Big Clickable Bar */}
       <button
         type="button"
@@ -271,12 +380,12 @@ export function CurrentTradeBar({
                 CURRENT TRADE — XAUUSD ({mode.toUpperCase()})
               </span>
               <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-300">
-                Lot Size Auto-Calc + 9-Point Checklist
+                Pre-filled Prices • Ctrl+V Paste Image • 9-Point Checklist
               </span>
             </div>
             <p className="text-xs text-slate-400">
               {isOpen
-                ? 'Fill in Entry, SL, TP, Lot Size & complete your Strategy Checklist on the right'
+                ? 'Edit Entry/SL/TP, press Ctrl+V anywhere to paste chart screenshot, and tick your Checklist'
                 : 'Click this bar to drop open the Current Trade ticket & Confluence Checklist'}
             </p>
           </div>
@@ -305,7 +414,7 @@ export function CurrentTradeBar({
           )}
 
           <div className="grid gap-5 lg:grid-cols-12">
-            {/* LEFT SIDE: Trade Entry & Auto-Calculations */}
+            {/* LEFT SIDE */}
             <div className="space-y-4 lg:col-span-7">
               <div className="grid gap-3 sm:grid-cols-3">
                 <div>
@@ -317,7 +426,7 @@ export function CurrentTradeBar({
                       <button
                         key={dir}
                         type="button"
-                        onClick={() => setDirection(dir)}
+                        onClick={() => handleDirectionChange(dir)}
                         className={`rounded-md py-1.5 text-xs font-semibold transition ${
                           direction === dir
                             ? dir === 'Long'
@@ -376,7 +485,29 @@ export function CurrentTradeBar({
               </div>
 
               {/* Entry / SL / TP */}
-              <div className="rounded-xl border border-slate-800 bg-[#131a29] p-4 space-y-3">
+              <div className="space-y-3 rounded-xl border border-slate-800 bg-[#131a29] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Pre-filled Gold Prices (Edit easily)
+                  </span>
+                  <div className="flex flex-wrap gap-1">
+                    {[
+                      { sl: 30, rr: 3, label: '30p / 1:3' },
+                      { sl: 50, rr: 3, label: '50p / 1:3' },
+                      { sl: 70, rr: 3, label: '70p / 1:3' },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => applyQuickPreset(preset.sl, preset.rr)}
+                        className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-amber-300 hover:bg-slate-700"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="grid gap-3 sm:grid-cols-3">
                   <div>
                     <label className="mb-1 block text-xs font-medium text-slate-300">
@@ -386,8 +517,8 @@ export function CurrentTradeBar({
                       type="number"
                       step="any"
                       value={entryPrice}
+                      onFocus={(e) => e.target.select()}
                       onChange={(e) => setEntryPrice(e.target.value)}
-                      placeholder="2740.00"
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0f17] px-3 py-2 font-mono text-sm text-slate-100 outline-none focus:border-amber-500"
                     />
                   </div>
@@ -399,8 +530,8 @@ export function CurrentTradeBar({
                       type="number"
                       step="any"
                       value={stopLoss}
+                      onFocus={(e) => e.target.select()}
                       onChange={(e) => setStopLoss(e.target.value)}
-                      placeholder={direction === 'Long' ? '2734.00' : '2746.00'}
                       className="w-full rounded-lg border border-rose-500/40 bg-[#0b0f17] px-3 py-2 font-mono text-sm text-slate-100 outline-none focus:border-rose-400"
                     />
                   </div>
@@ -412,14 +543,14 @@ export function CurrentTradeBar({
                       type="number"
                       step="any"
                       value={takeProfit}
+                      onFocus={(e) => e.target.select()}
                       onChange={(e) => setTakeProfit(e.target.value)}
-                      placeholder={direction === 'Long' ? '2758.00' : '2722.00'}
                       className="w-full rounded-lg border border-emerald-500/40 bg-[#0b0f17] px-3 py-2 font-mono text-sm text-slate-100 outline-none focus:border-emerald-400"
                     />
                   </div>
                 </div>
 
-                {/* Live Auto-Calculated Metrics from Lot Size + Entry/SL/TP */}
+                {/* Live Auto-Calculated Metrics */}
                 <div className="grid grid-cols-2 gap-2 rounded-lg border border-slate-800 bg-[#0b0f17] p-3 text-xs sm:grid-cols-4">
                   <div>
                     <div className="text-[10px] uppercase text-slate-400">
@@ -524,7 +655,7 @@ export function CurrentTradeBar({
                       step="any"
                       value={customExitPrice}
                       onChange={(e) => setCustomExitPrice(e.target.value)}
-                      placeholder="Actual Exit Price (e.g. 2750.00)"
+                      placeholder="Actual Exit Price"
                       className="mt-2 w-full rounded-lg border border-amber-500/40 bg-[#0b0f17] px-3 py-2 font-mono text-sm text-slate-100 outline-none focus:border-amber-400"
                     />
                   )}
@@ -553,7 +684,7 @@ export function CurrentTradeBar({
                 )}
               </div>
 
-              {/* Setup + Image + Notes */}
+              {/* Setup + Screenshot Paste/Upload */}
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-300">
@@ -585,18 +716,28 @@ export function CurrentTradeBar({
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-300">
-                    Chart Screenshot ({isDriveConnected ? 'Uploads to Drive' : 'Local'})
-                  </label>
+                  <div className="mb-1 flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-300">
+                      Chart Screenshot ({isDriveConnected ? 'Drive' : 'Local'})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handlePasteButtonClick}
+                      className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300 hover:bg-amber-500/25"
+                    >
+                      <ClipboardPaste className="h-3 w-3" />
+                      Paste Image
+                    </button>
+                  </div>
                   {imagePreviewUrl ? (
-                    <div className="flex items-center gap-2 rounded-lg border border-slate-700 bg-[#0b0f17] p-2">
+                    <div className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-[#0b0f17] p-2">
                       <img
                         src={imagePreviewUrl}
                         alt="Preview"
                         className="h-12 w-16 rounded object-cover"
                       />
-                      <div className="min-w-0 flex-1 truncate text-[11px] text-slate-300">
-                        {imageFile?.name}
+                      <div className="min-w-0 flex-1 truncate text-[11px] text-emerald-300">
+                        {imageFile?.name || 'Pasted Screenshot'}
                       </div>
                       <button
                         type="button"
@@ -610,9 +751,11 @@ export function CurrentTradeBar({
                       </button>
                     </div>
                   ) : (
-                    <label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-slate-700 bg-[#0b0f17] px-3 py-2.5 text-xs text-slate-300 hover:border-amber-500/60">
-                      <ImagePlus className="h-4 w-4 text-amber-400" />
-                      <span>Upload Chart Image</span>
+                    <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-slate-700 bg-[#0b0f17] px-3 py-2 text-center text-xs text-slate-300 hover:border-amber-500/60">
+                      <span className="flex items-center gap-1.5 font-medium">
+                        <ImagePlus className="h-4 w-4 text-amber-400" />
+                        Press Ctrl+V to Paste or Click to Upload
+                      </span>
                       <input
                         type="file"
                         accept="image/*"
@@ -665,7 +808,6 @@ export function CurrentTradeBar({
                   </span>
                 </div>
 
-                {/* Progress bar */}
                 <div className="mb-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
                   <div
                     className={`h-full transition-all ${
@@ -679,7 +821,6 @@ export function CurrentTradeBar({
                   />
                 </div>
 
-                {/* 9 Checkboxes */}
                 <div className="space-y-1.5">
                   {CHECKLIST_ITEMS.map((item) => {
                     const checked = checklist.includes(item);
@@ -743,7 +884,6 @@ export function CurrentTradeBar({
                 </div>
               </div>
 
-              {/* Submit Button */}
               <div className="mt-4 flex items-center justify-end gap-2 border-t border-slate-800 pt-3">
                 <button
                   type="button"

@@ -2,13 +2,13 @@ import {
   AlertTriangle,
   CheckCircle2,
   CheckSquare,
+  ClipboardPaste,
   ImagePlus,
   Square,
   Trash2,
-  Upload,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   CHECKLIST_ITEMS,
   type Direction,
@@ -32,6 +32,7 @@ interface TradeModalProps {
   mode: JournalMode;
   initialCategory: TradeCategory;
   defaultLotSize: number;
+  suggestedEntryPrice: number;
   currency: string;
   isDriveConnected: boolean;
   onClose: () => void;
@@ -69,11 +70,23 @@ function inferOutcomeChoice(t: Trade | null): OutcomeChoice {
   return 'Custom';
 }
 
+function getDefaultLevels(entry: number, dir: Direction) {
+  const base = Number.isFinite(entry) && entry > 0 ? entry : 2740;
+  const sl = dir === 'Long' ? base - 5 : base + 5;
+  const tp = dir === 'Long' ? base + 15 : base - 15;
+  return {
+    entry: base.toFixed(2),
+    sl: sl.toFixed(2),
+    tp: tp.toFixed(2),
+  };
+}
+
 export function TradeModal({
   editingTrade,
   mode,
   initialCategory,
   defaultLotSize,
+  suggestedEntryPrice,
   currency,
   isDriveConnected,
   onClose,
@@ -81,6 +94,8 @@ export function TradeModal({
 }: TradeModalProps) {
   const tradeCategory: TradeCategory =
     editingTrade?.tradeCategory ?? initialCategory;
+
+  const defaultLevels = getDefaultLevels(suggestedEntryPrice, 'Long');
 
   const [date, setDate] = useState(() =>
     editingTrade ? editingTrade.date.slice(0, 16) : getDefaultLocalDateTime()
@@ -95,13 +110,13 @@ export function TradeModal({
     editingTrade ? editingTrade.setup : ''
   );
   const [entryPrice, setEntryPrice] = useState(() =>
-    editingTrade ? String(editingTrade.entryPrice) : ''
+    editingTrade ? String(editingTrade.entryPrice) : defaultLevels.entry
   );
   const [stopLoss, setStopLoss] = useState(() =>
-    editingTrade ? String(editingTrade.stopLoss) : ''
+    editingTrade ? String(editingTrade.stopLoss) : defaultLevels.sl
   );
   const [takeProfit, setTakeProfit] = useState(() =>
-    editingTrade ? String(editingTrade.takeProfit) : ''
+    editingTrade ? String(editingTrade.takeProfit) : defaultLevels.tp
   );
   const [outcomeChoice, setOutcomeChoice] = useState<OutcomeChoice>(() =>
     inferOutcomeChoice(editingTrade)
@@ -126,6 +141,111 @@ export function TradeModal({
   const [removeImage, setRemoveImage] = useState(false);
   const [error, setError] = useState('');
 
+  const handleSelectImageFile = useCallback((file: File | undefined) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setError('Please paste or select a valid image file (PNG, JPG, WEBP).');
+      return;
+    }
+    setError('');
+    const namedFile =
+      file.name && file.name !== 'image.png'
+        ? file
+        : new File([file], `xauusd-chart-${Date.now()}.png`, {
+            type: file.type || 'image/png',
+          });
+    setImageFile(namedFile);
+    setRemoveImage(false);
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setImagePreviewUrl(reader.result);
+      }
+    };
+    reader.readAsDataURL(namedFile);
+  }, []);
+
+  // Support Ctrl+V paste anywhere while this modal is open
+  useEffect(() => {
+    function onWindowPaste(e: ClipboardEvent) {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of items) {
+        if (item.type.startsWith('image/')) {
+          const blob = item.getAsFile();
+          if (blob) {
+            e.preventDefault();
+            handleSelectImageFile(blob);
+            break;
+          }
+        }
+      }
+    }
+    window.addEventListener('paste', onWindowPaste);
+    return () => window.removeEventListener('paste', onWindowPaste);
+  }, [handleSelectImageFile]);
+
+  async function handlePasteButtonClick() {
+    setError('');
+    if (!navigator.clipboard?.read) {
+      setError('Press Ctrl+V (Cmd+V on Mac) anywhere inside this modal to paste your copied screenshot.');
+      return;
+    }
+    try {
+      const clipItems = await navigator.clipboard.read();
+      for (const clipItem of clipItems) {
+        const imgType = clipItem.types.find((t) => t.startsWith('image/'));
+        if (imgType) {
+          const blob = await clipItem.getType(imgType);
+          const file = new File([blob], `xauusd-chart-${Date.now()}.png`, {
+            type: imgType,
+          });
+          handleSelectImageFile(file);
+          return;
+        }
+      }
+      setError('No image found in clipboard. Copy a chart screenshot first, then paste.');
+    } catch {
+      setError('Press Ctrl+V directly anywhere inside this modal to paste your screenshot.');
+    }
+  }
+
+  function handleDirectionChange(nextDir: Direction) {
+    setDirection(nextDir);
+    const curEntry = Number(entryPrice);
+    const curSl = Number(stopLoss);
+    const curTp = Number(takeProfit);
+    if (
+      Number.isFinite(curEntry) &&
+      Number.isFinite(curSl) &&
+      Number.isFinite(curTp)
+    ) {
+      const slDist = Math.abs(curEntry - curSl) || 5;
+      const tpDist = Math.abs(curTp - curEntry) || 15;
+      setStopLoss(
+        (nextDir === 'Long' ? curEntry - slDist : curEntry + slDist).toFixed(2)
+      );
+      setTakeProfit(
+        (nextDir === 'Long' ? curEntry + tpDist : curEntry - tpDist).toFixed(2)
+      );
+    }
+  }
+
+  function applyQuickPreset(slPipsVal: number, rrMultiple: number) {
+    const base = Number(entryPrice);
+    const entry = Number.isFinite(base) && base > 0 ? base : 2740;
+    const slDelta = slPipsVal / 10;
+    const tpDelta = slDelta * rrMultiple;
+    setEntryPrice(entry.toFixed(2));
+    setStopLoss(
+      (direction === 'Long' ? entry - slDelta : entry + slDelta).toFixed(2)
+    );
+    setTakeProfit(
+      (direction === 'Long' ? entry + tpDelta : entry - tpDelta).toFixed(2)
+    );
+  }
+
   const parsedEntry = Number(entryPrice);
   const parsedSl = Number(stopLoss);
   const parsedTp = Number(takeProfit);
@@ -141,7 +261,8 @@ export function TradeModal({
     hasEntrySl && takeProfit.trim() !== '' && Number.isFinite(parsedTp);
 
   const slPips = hasEntrySl ? calculateSlPips(parsedEntry, parsedSl) : 0;
-  const isSlWithinLimit = hasEntrySl && slPips > 0 && slPips <= MAX_ALLOWED_SL_PIPS;
+  const isSlWithinLimit =
+    hasEntrySl && slPips > 0 && slPips <= MAX_ALLOWED_SL_PIPS;
   const riskDollars = hasEntrySl
     ? calculateRiskDollars(parsedEntry, parsedSl, parsedLot)
     : 0;
@@ -202,25 +323,6 @@ export function TradeModal({
     setChecklist((prev) =>
       prev.includes(item) ? prev.filter((i) => i !== item) : [...prev, item]
     );
-  }
-
-  function handleSelectImageFile(file: File | undefined) {
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setError('Please select a valid image file (PNG, JPG, WEBP).');
-      return;
-    }
-    setError('');
-    setImageFile(file);
-    setRemoveImage(false);
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setImagePreviewUrl(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
   }
 
   function handleClearImage() {
@@ -301,7 +403,7 @@ export function TradeModal({
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
           <div className="flex flex-wrap items-center gap-2.5">
             <span className="rounded-md bg-amber-500/20 px-2.5 py-1 text-xs font-bold tracking-wide text-amber-300 ring-1 ring-amber-500/40">
-              XAUUSD • {mode.toUpperCase()}
+              XAUUSD • {(editingTrade?.mode ?? mode).toUpperCase()}
             </span>
             <span className="rounded-md bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-slate-300">
               {tradeCategory} Trade
@@ -343,7 +445,7 @@ export function TradeModal({
                       <button
                         key={dir}
                         type="button"
-                        onClick={() => setDirection(dir)}
+                        onClick={() => handleDirectionChange(dir)}
                         className={`rounded-md py-1.5 text-xs font-semibold transition ${
                           direction === dir
                             ? dir === 'Long'
@@ -401,8 +503,30 @@ export function TradeModal({
                 </div>
               </div>
 
-              {/* Price Levels & Auto Calculations */}
+              {/* Price Levels */}
               <div className="space-y-3 rounded-xl border border-slate-800 bg-[#0d131f] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Pre-filled Gold Prices (Click to edit)
+                  </span>
+                  <div className="flex flex-wrap gap-1">
+                    {[
+                      { sl: 30, rr: 3, label: '30p / 1:3' },
+                      { sl: 50, rr: 3, label: '50p / 1:3' },
+                      { sl: 70, rr: 3, label: '70p / 1:3' },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => applyQuickPreset(preset.sl, preset.rr)}
+                        className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-amber-300 hover:bg-slate-700"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="grid gap-3 sm:grid-cols-3">
                   <div>
                     <label className="mb-1 block text-xs font-medium text-slate-300">
@@ -412,8 +536,8 @@ export function TradeModal({
                       type="number"
                       step="any"
                       value={entryPrice}
+                      onFocus={(e) => e.target.select()}
                       onChange={(e) => setEntryPrice(e.target.value)}
-                      placeholder="2740.00"
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0f17] px-3 py-2 font-mono text-sm text-slate-100 outline-none focus:border-amber-500"
                     />
                   </div>
@@ -425,8 +549,8 @@ export function TradeModal({
                       type="number"
                       step="any"
                       value={stopLoss}
+                      onFocus={(e) => e.target.select()}
                       onChange={(e) => setStopLoss(e.target.value)}
-                      placeholder={direction === 'Long' ? '2734.00' : '2746.00'}
                       className="w-full rounded-lg border border-rose-500/40 bg-[#0b0f17] px-3 py-2 font-mono text-sm text-slate-100 outline-none focus:border-rose-400"
                     />
                   </div>
@@ -438,14 +562,13 @@ export function TradeModal({
                       type="number"
                       step="any"
                       value={takeProfit}
+                      onFocus={(e) => e.target.select()}
                       onChange={(e) => setTakeProfit(e.target.value)}
-                      placeholder={direction === 'Long' ? '2758.00' : '2722.00'}
                       className="w-full rounded-lg border border-emerald-500/40 bg-[#0b0f17] px-3 py-2 font-mono text-sm text-slate-100 outline-none focus:border-emerald-400"
                     />
                   </div>
                 </div>
 
-                {/* Live Calculated Grid */}
                 <div className="grid grid-cols-2 gap-2 rounded-lg border border-slate-800 bg-[#0b0f17] p-3 text-xs sm:grid-cols-4">
                   <div>
                     <div className="text-[10px] uppercase text-slate-400">
@@ -623,20 +746,25 @@ export function TradeModal({
                 </div>
               </div>
 
-              {/* Screenshot Upload */}
+              {/* Screenshot Paste / Upload */}
               <div className="space-y-2 rounded-xl border border-slate-800 bg-[#0d131f] p-3.5">
-                <div className="flex items-center justify-between text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="flex items-center gap-2 font-semibold text-slate-200">
                     <ImagePlus className="h-4 w-4 text-amber-400" />
-                    Trade Chart Screenshot
+                    Trade Chart Screenshot ({isDriveConnected ? 'Drive' : 'Local'})
                   </span>
-                  <span className="text-[11px] text-slate-400">
-                    {isDriveConnected ? 'Auto-uploads to Drive' : 'Stored locally'}
-                  </span>
+                  <button
+                    type="button"
+                    onClick={handlePasteButtonClick}
+                    className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/25"
+                  >
+                    <ClipboardPaste className="h-3.5 w-3.5" />
+                    Paste from Clipboard
+                  </button>
                 </div>
 
                 {imagePreviewUrl || existingDriveImageId ? (
-                  <div className="rounded-lg border border-slate-700 bg-[#0b0f17] p-2">
+                  <div className="rounded-lg border border-emerald-500/40 bg-[#0b0f17] p-2">
                     {imagePreviewUrl ? (
                       <img
                         src={imagePreviewUrl}
@@ -659,9 +787,14 @@ export function TradeModal({
                     </button>
                   </div>
                 ) : (
-                  <label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-slate-700 bg-[#0b0f17] px-4 py-4 text-xs text-slate-300 hover:border-amber-500/60">
-                    <Upload className="h-4 w-4 text-slate-400" />
-                    <span>Click to upload chart image (PNG, JPG, WEBP)</span>
+                  <label className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-slate-700 bg-[#0b0f17] px-4 py-4 text-center text-xs text-slate-300 hover:border-amber-500/60">
+                    <span className="flex items-center gap-1.5 font-medium">
+                      <ClipboardPaste className="h-4 w-4 text-amber-400" />
+                      Press Ctrl+V to Paste Screenshot or Click to Upload
+                    </span>
+                    <span className="text-[11px] text-slate-500">
+                      Works with Snipping Tool (Win+Shift+S) &amp; TradingView Copy Image
+                    </span>
                     <input
                       type="file"
                       accept="image/*"

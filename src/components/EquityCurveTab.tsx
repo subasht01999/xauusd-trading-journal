@@ -21,29 +21,44 @@ export function EquityCurveTab({ analytics, currency }: EquityCurveTabProps) {
     );
   }
 
-  let peakPnl = 0;
-  const pointsWithOrigin: Array<{
-    label: string;
-    date: string;
-    setup: string;
-    val: number;
-    dd: number;
-    tradeR: number;
-  }> = [
-    { label: 'Start', date: 'Baseline', setup: '-', val: 0, dd: 0, tradeR: 0 },
-    ...equityCurve.map((pt: EquityPoint) => {
-      if (pt.cumulativePnl > peakPnl) peakPnl = pt.cumulativePnl;
-      const ddPnl = peakPnl - pt.cumulativePnl;
-      return {
+  const pointsWithOrigin = equityCurve.reduce<
+    Array<{
+      label: string;
+      date: string;
+      setup: string;
+      val: number;
+      dd: number;
+      tradeR: number;
+      peakPnl: number;
+    }>
+  >(
+    (acc, pt: EquityPoint) => {
+      const prevPeak = acc[acc.length - 1]?.peakPnl ?? 0;
+      const nextPeak = Math.max(prevPeak, pt.cumulativePnl);
+      const ddPnl = nextPeak - pt.cumulativePnl;
+      acc.push({
         label: `#${pt.index}`,
         date: pt.date.slice(0, 10),
         setup: pt.setup,
         val: unit === 'R' ? pt.cumulativeR : pt.cumulativePnl,
         dd: unit === 'R' ? -pt.drawdownR : -ddPnl,
         tradeR: pt.tradeR,
-      };
-    }),
-  ];
+        peakPnl: nextPeak,
+      });
+      return acc;
+    },
+    [
+      {
+        label: 'Start',
+        date: 'Baseline',
+        setup: '-',
+        val: 0,
+        dd: 0,
+        tradeR: 0,
+        peakPnl: 0,
+      },
+    ]
+  );
 
   const width = 900;
   const eqHeight = 270;
