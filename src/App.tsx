@@ -39,11 +39,14 @@ import { computeAnalytics } from './utils/analytics';
 const TRADES_STORAGE_KEY = 'xauusd_journal_trades_v1';
 const SETTINGS_STORAGE_KEY = 'xauusd_journal_settings_v1';
 const SAMPLE_FLAG_KEY = 'xauusd_journal_is_sample_v1';
+const DEFAULT_GOOGLE_CLIENT_ID =
+  import.meta.env.VITE_GOOGLE_CLIENT_ID ||
+  '181709095878-3i3mvrciuf8d9b17kmnmkgdbkgmmk125.apps.googleusercontent.com';
 
 const DEFAULT_SETTINGS: JournalSettings = {
   riskPerTrade: 500,
   currency: '$',
-  googleClientId: import.meta.env.VITE_GOOGLE_CLIENT_ID || '',
+  googleClientId: DEFAULT_GOOGLE_CLIENT_ID,
   spreadsheetId: '',
   spreadsheetTitle: 'XAUUSD Trading Journal',
   driveFileName: 'xauusd-trading-journal.xlsx',
@@ -71,9 +74,15 @@ function loadInitialSettings(): JournalSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (raw) {
+      const parsed = JSON.parse(raw) as Partial<JournalSettings>;
+      const savedClientId = (parsed.googleClientId || '').trim();
+      const validSavedId = savedClientId.endsWith('.apps.googleusercontent.com')
+        ? savedClientId
+        : DEFAULT_GOOGLE_CLIENT_ID;
       return {
         ...DEFAULT_SETTINGS,
-        ...(JSON.parse(raw) as Partial<JournalSettings>),
+        ...parsed,
+        googleClientId: validSavedId,
       };
     }
   } catch {
@@ -398,9 +407,10 @@ export function App() {
         showToast(`Auto-linked Google Sheet "${sheetInfo.title}" & Drive.`);
       }
     } catch (err) {
-      setDriveError(
-        err instanceof Error ? err.message : 'Google integration failed.'
-      );
+      const msg =
+        err instanceof Error ? err.message : 'Google integration failed.';
+      setDriveError(msg);
+      showToast(msg, 'err');
     } finally {
       setDriveBusy(false);
     }
@@ -527,20 +537,26 @@ export function App() {
             )}
 
             {/* Google Sheets & Drive Integration */}
-            <button
-              type="button"
-              onClick={() => setIsDriveModalOpen(true)}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-                isGoogleConnected
-                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
-                  : 'border-slate-700/80 bg-[#131a29] text-slate-200 hover:border-amber-500/50'
-              }`}
-            >
-              <Cloud className="h-3.5 w-3.5" />
-              {isGoogleConnected
-                ? 'Sheets & Drive Linked'
-                : 'Connect Sheets & Drive'}
-            </button>
+            {!isGoogleConnected ? (
+              <button
+                type="button"
+                disabled={driveBusy}
+                onClick={handleConnectGoogle}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-300 transition hover:bg-amber-500/20 disabled:opacity-50"
+              >
+                <Cloud className="h-3.5 w-3.5" />
+                {driveBusy ? 'Connecting...' : 'Sign in to Sheets & Drive'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setIsDriveModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/20"
+              >
+                <Cloud className="h-3.5 w-3.5" />
+                Sheets &amp; Drive Linked
+              </button>
+            )}
 
             {/* Export Excel */}
             <button

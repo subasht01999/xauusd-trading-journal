@@ -119,8 +119,14 @@ export async function requestGoogleAccessToken(
   clientId: string,
   prompt: 'consent' | '' = ''
 ): Promise<{ token: string; expiresAt: number }> {
-  if (!clientId.trim()) {
+  const trimmed = clientId.trim();
+  if (!trimmed) {
     throw new Error('Please enter your Google OAuth Client ID first.');
+  }
+  if (!trimmed.endsWith('.apps.googleusercontent.com')) {
+    throw new Error(
+      'Invalid Google OAuth Client ID. It must end with ".apps.googleusercontent.com" (do not paste a GitHub token or Client Secret).'
+    );
   }
 
   await loadGoogleIdentityScript();
