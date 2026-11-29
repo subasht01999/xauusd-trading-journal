@@ -66,11 +66,12 @@ export function DriveSyncModal({
             </div>
             <div>
               <h2 className="text-base font-semibold text-slate-100">
-                Google Sheets, Drive &amp; Journal Settings
+                Account Balances, Google Sheets &amp; Drive Settings
               </h2>
               <p className="text-xs text-slate-400">
-                Maintains 2 separate sheets (<strong>Real</strong> &amp;{' '}
-                <strong>BackTest</strong>) in Google Sheets + Excel &amp; Drive screenshots.
+                Maintains 5 separate sheets: <strong>Real_25k</strong>,{' '}
+                <strong>Real_6k</strong>, <strong>Real_5k</strong>,{' '}
+                <strong>Real_New</strong> &amp; <strong>BackTest</strong>.
               </p>
             </div>
           </div>
@@ -84,12 +85,12 @@ export function DriveSyncModal({
         </div>
 
         <div className="space-y-5 p-5 text-xs">
-          {/* Lot Size & Currency Settings */}
-          <div className="rounded-xl border border-slate-800 bg-[#0d131f] p-4">
-            <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-300">
-              XAUUSD Default Lot &amp; Sheet Settings
+          {/* Lot Size & Account Balance Settings */}
+          <div className="rounded-xl border border-slate-800 bg-[#0d131f] p-4 space-y-3">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+              XAUUSD Default Lot &amp; Account Balances
             </h3>
-            <div className="grid gap-3 sm:grid-cols-3">
+            <div className="grid gap-3 sm:grid-cols-4">
               <div>
                 <label className="mb-1 block text-slate-400">
                   Default Lot Size
@@ -113,8 +114,48 @@ export function DriveSyncModal({
               </div>
               <div>
                 <label className="mb-1 block text-slate-400">
-                  Currency Symbol
+                  New Account ({settings.currency})
                 </label>
+                <input
+                  type="number"
+                  min="100"
+                  step="100"
+                  value={settings.newAccountBalance}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      ...settings,
+                      newAccountBalance: Math.max(
+                        100,
+                        Number(e.target.value) || 10000
+                      ),
+                    })
+                  }
+                  className="w-full rounded-lg border border-slate-700 bg-[#0b0f17] px-3 py-2 text-slate-100 outline-none focus:border-amber-500"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-slate-400">
+                  BackTest Bal ({settings.currency})
+                </label>
+                <input
+                  type="number"
+                  min="100"
+                  step="100"
+                  value={settings.backTestBalance}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      ...settings,
+                      backTestBalance: Math.max(
+                        100,
+                        Number(e.target.value) || 10000
+                      ),
+                    })
+                  }
+                  className="w-full rounded-lg border border-slate-700 bg-[#0b0f17] px-3 py-2 text-slate-100 outline-none focus:border-amber-500"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-slate-400">Currency</label>
                 <input
                   type="text"
                   maxLength={4}
@@ -125,23 +166,6 @@ export function DriveSyncModal({
                       currency: e.target.value || '$',
                     })
                   }
-                  className="w-full rounded-lg border border-slate-700 bg-[#0b0f17] px-3 py-2 text-slate-100 outline-none focus:border-amber-500"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-slate-400">
-                  Google Sheet Name
-                </label>
-                <input
-                  type="text"
-                  value={settings.spreadsheetTitle}
-                  onChange={(e) =>
-                    onUpdateSettings({
-                      ...settings,
-                      spreadsheetTitle: e.target.value,
-                    })
-                  }
-                  placeholder="XAUUSD Trading Journal"
                   className="w-full rounded-lg border border-slate-700 bg-[#0b0f17] px-3 py-2 text-slate-100 outline-none focus:border-amber-500"
                 />
               </div>
@@ -210,14 +234,13 @@ export function DriveSyncModal({
                       googleClientId: e.target.value.trim(),
                     })
                   }
-                  placeholder="1234567890-xxxx.apps.googleusercontent.com"
                   className="w-full rounded-lg border border-slate-700 bg-[#0b0f17] px-3 py-2 text-slate-100 outline-none focus:border-amber-500"
                 />
               </div>
 
               <div>
                 <label className="mb-1 block text-slate-400">
-                  Existing Google Sheet URL or ID (Optional — auto-created if empty)
+                  Existing Google Sheet URL or ID (Optional)
                 </label>
                 <input
                   type="text"
@@ -284,7 +307,7 @@ export function DriveSyncModal({
                           {settings.spreadsheetTitle || 'XAUUSD Trading Journal'}
                         </div>
                         <div className="truncate text-[10px] text-slate-500">
-                          Sheets: Real &amp; BackTest
+                          Real_25k, Real_6k, Real_5k, Real_New &amp; BackTest
                         </div>
                       </div>
                     </div>
@@ -328,7 +351,7 @@ export function DriveSyncModal({
                       }
                       className="rounded border-slate-600 accent-amber-500"
                     />
-                    Auto-sync Real &amp; BackTest sheets + images on every change
+                    Auto-sync all 5 sheets + images on every trade edit
                   </label>
                   {lastSyncedAt && (
                     <span className="text-[11px] text-slate-400">
@@ -349,7 +372,7 @@ export function DriveSyncModal({
                     ) : (
                       <CloudDownload className="h-4 w-4" />
                     )}
-                    Read Real &amp; BackTest from Sheet
+                    Read All Sheets from Google
                   </button>
 
                   <button
@@ -363,7 +386,7 @@ export function DriveSyncModal({
                     ) : (
                       <CloudUpload className="h-4 w-4" />
                     )}
-                    Push Both Sheets + Excel to Drive
+                    Push All Sheets + Excel to Drive
                   </button>
                 </div>
               </div>

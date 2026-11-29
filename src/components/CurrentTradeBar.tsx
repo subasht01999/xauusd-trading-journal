@@ -6,6 +6,7 @@ import {
   ChevronUp,
   ClipboardPaste,
   ImagePlus,
+  ShieldCheck,
   Square,
   Trash2,
   Upload,
@@ -14,10 +15,16 @@ import {
 import { useCallback, useEffect, useState } from 'react';
 import {
   CHECKLIST_ITEMS,
+  CONFLUENCE_CHECKLIST_ITEMS,
+  MISTAKE_PRESETS,
+  RISK_MANAGEMENT_ITEMS,
+  SESSION_OPTIONS,
   type Direction,
   type JournalMode,
   type OutcomeChoice,
+  type RealAccountKey,
   type Trade,
+  type TradingSession,
 } from '../types/trade';
 import {
   calculatePlannedRRR,
@@ -25,14 +32,21 @@ import {
   calculateRealizedR,
   calculateRiskDollars,
   calculateSlPips,
+  getDailyRiskDollars,
   getOutcome,
   MAX_ALLOWED_SL_PIPS,
+  MAX_DAILY_RISK_PCT,
+  MAX_TRADE_RISK_PCT,
 } from '../utils/analytics';
 
 interface CurrentTradeBarProps {
   isOpen: boolean;
   onToggleOpen: () => void;
   mode: JournalMode;
+  accountKey: RealAccountKey;
+  accountLabel: string;
+  accountBalance: number;
+  existingTradesInAccount: Trade[];
   defaultLotSize: number;
   suggestedEntryPrice: number;
   currency: string;
@@ -44,15 +58,7 @@ interface CurrentTradeBarProps {
   ) => void;
 }
 
-const LOT_PRESETS = [0.01, 0.05, 0.1, 0.25, 0.5, 1.0];
-const SETUP_SUGGESTIONS = [
-  'London Sweep',
-  'NY Open Rejection',
-  'Break & Retest',
-  'Trend Pullback',
-  'Supply Tap',
-  'FVG Fill',
-];
+const LOT_PRESETS = [0.01, 0.05, 0.1, 0.25, 0.4, 0.5, 1.0];
 
 function getNowLocal(): string {
   const now = new Date();
@@ -67,8 +73,8 @@ function createCurrentTradeId(): string {
 
 function getDefaultLevels(entry: number, dir: Direction) {
   const base = Number.isFinite(entry) && entry > 0 ? entry : 2740;
-  const sl = dir === 'Long' ? base - 5 : base + 5; // 50 pips
-  const tp = dir === 'Long' ? base + 15 : base - 15; // 150 pips (1:3)
+  const sl = dir === 'Long' ? base - 5 : base + 5;
+  const tp = dir === 'Long' ? base + 15 : base - 15;
   return {
     entry: base.toFixed(2),
     sl: sl.toFixed(2),
@@ -80,6 +86,10 @@ export function CurrentTradeBar({
   isOpen,
   onToggleOpen,
   mode,
+  accountKey,
+  accountLabel,
+  accountBalance,
+  existingTradesInAccount,
   defaultLotSize,
   suggestedEntryPrice,
   currency,
@@ -95,7 +105,8 @@ export function CurrentTradeBar({
   const [takeProfit, setTakeProfit] = useState(initialLevels.tp);
   const [outcomeChoice, setOutcomeChoice] = useState<OutcomeChoice>('TP');
   const [customExitPrice, setCustomExitPrice] = useState('');
-  const [setup, setSetup] = useState('');
+  const [session, setSession] = useState<TradingSession>('London');
+  const [mistakes, setMistakes] = useState('None');
   const [notes, setNotes] = useState('');
   const [checklist, setChecklist] = useState<string[]>([]);
   const [imageFile, setImageFile] = useState<File | null>(null);
@@ -125,7 +136,6 @@ export function CurrentTradeBar({
     reader.readAsDataURL(namedFile);
   }, []);
 
-  // Global Ctrl+V paste listener when Current Trade drop window is open
   useEffect(() => {
     if (!isOpen) return;
     function onWindowPaste(e: ClipboardEvent) {
@@ -165,7 +175,7 @@ export function CurrentTradeBar({
           return;
         }
       }
-      setError('No image found in clipboard. Copy a chart screenshot first, then paste.');
+      setError('No image found in clipboard. Copy a chart screenshot first.');
     } catch {
       setError('Press Ctrl+V directly anywhere in this window to paste your screenshot.');
     }
@@ -181,7 +191,6 @@ export function CurrentTradeBar({
       Number.isFinite(curSl) &&
       Number.isFinite(curTp)
     ) {
-      // Auto-flip SL & TP distances around Entry if switching side
       const slDist = Math.abs(curEntry - curSl) || 5;
       const tpDist = Math.abs(curTp - curEntry) || 15;
       setStopLoss(
@@ -230,6 +239,14 @@ export function CurrentTradeBar({
   const tpRewardDollars = hasAllPrices
     ? Math.abs(parsedTp - parsedEntry) * parsedLot * 100
     : 0;
+
+  const safeBalance = accountBalance > 0 ? accountBalance : 25000;
+  const riskPct = (riskDollars / safeBalance) * 100;
+  const isRiskUnder1Pct = hasEntrySl && riskPct <= MAX_TRADE_RISK_PCT;
+
+  const existingDayRisk = getDailyRiskDollars(existingTradesInAccount, date);
+  const totalDayRiskPct = ((existingDayRisk + riskDollars) / safeBalance) * 100;
+  const isDailyWithinLimit = totalDayRiskPct <= MAX_DAILY_RISK_PCT;
 
   const plannedRRR = hasAllPrices
     ? calculatePlannedRRR(direction, parsedEntry, parsedSl, parsedTp)
@@ -293,7 +310,7 @@ export function CurrentTradeBar({
     setStopLoss(levels.sl);
     setTakeProfit(levels.tp);
     setCustomExitPrice('');
-    setSetup('');
+    setMistakes('None');
     setNotes('');
     setChecklist([]);
     setImageFile(null);
@@ -308,7 +325,7 @@ export function CurrentTradeBar({
       return;
     }
     if (parsedLot <= 0) {
-      setError('Lot size must be greater than 0 (e.g. 0.01 or 0.10).');
+      setError('Lot size must be greater than 0.');
       return;
     }
     if (!hasAllPrices) {
@@ -334,9 +351,10 @@ export function CurrentTradeBar({
       date,
       pair: 'XAUUSD',
       mode,
+      accountKey,
       tradeCategory: 'Current',
       direction,
-      setup: setup.trim(),
+      setup: session,
       entryPrice: parsedEntry,
       stopLoss: parsedSl,
       takeProfit: parsedTp,
@@ -349,6 +367,7 @@ export function CurrentTradeBar({
       rMultiple: Number(finalR.toFixed(4)),
       pnl: Number(realizedPnl.toFixed(2)),
       checklist,
+      mistakes: mistakes.trim(),
       notes: notes.trim(),
       imageFileName: imageFile?.name,
       localImageDataUrl: imagePreviewUrl || undefined,
@@ -377,16 +396,18 @@ export function CurrentTradeBar({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-sm font-bold tracking-wide text-amber-300">
-                CURRENT TRADE — XAUUSD ({mode.toUpperCase()})
+                CURRENT TRADE — XAUUSD ({mode === 'Real' ? `REAL ${accountLabel}` : 'BACKTEST'})
               </span>
               <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-300">
-                Pre-filled Prices • Ctrl+V Paste Image • 9-Point Checklist
+                {currency}
+                {safeBalance.toLocaleString()} Account • 1% Max = {currency}
+                {(safeBalance * 0.01).toFixed(0)}
               </span>
             </div>
             <p className="text-xs text-slate-400">
               {isOpen
-                ? 'Edit Entry/SL/TP, press Ctrl+V anywhere to paste chart screenshot, and tick your Checklist'
-                : 'Click this bar to drop open the Current Trade ticket & Confluence Checklist'}
+                ? 'Checklist on top on mobile / right side on desktop • Press Ctrl+V to paste chart image'
+                : 'Click this bar to drop open the Current Trade ticket & Risk Management Checklist'}
             </p>
           </div>
         </div>
@@ -414,8 +435,184 @@ export function CurrentTradeBar({
           )}
 
           <div className="grid gap-5 lg:grid-cols-12">
-            {/* LEFT SIDE */}
-            <div className="space-y-4 lg:col-span-7">
+            {/* CHECKLIST: order-1 (TOP on mobile), lg:order-2 (RIGHT side on desktop) */}
+            <div className="order-1 flex flex-col justify-between rounded-xl border border-slate-800 bg-[#131a29] p-4 lg:order-2 lg:col-span-5">
+              <div>
+                <div className="mb-2.5 flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-amber-400">
+                      Current Trade Checklist
+                    </h3>
+                    <p className="text-[11px] text-slate-400">
+                      Confluence + Risk Management ({accountLabel})
+                    </p>
+                  </div>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                      checklistScore === totalChecklist
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : checklistScore >= 8
+                          ? 'bg-amber-500/20 text-amber-300'
+                          : 'bg-slate-800 text-slate-300'
+                    }`}
+                  >
+                    {checklistScore} / {totalChecklist}
+                  </span>
+                </div>
+
+                <div className="mb-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className={`h-full transition-all ${
+                      checklistScore === totalChecklist
+                        ? 'bg-emerald-500'
+                        : 'bg-amber-500'
+                    }`}
+                    style={{
+                      width: `${(checklistScore / totalChecklist) * 100}%`,
+                    }}
+                  />
+                </div>
+
+                {/* 8 Confluence Checkboxes */}
+                <div className="space-y-1.5">
+                  {CONFLUENCE_CHECKLIST_ITEMS.map((item) => {
+                    const checked = checklist.includes(item);
+                    return (
+                      <button
+                        key={item}
+                        type="button"
+                        onClick={() => toggleChecklistItem(item)}
+                        className={`flex w-full items-center justify-between rounded-lg border px-3 py-1.5 text-left text-xs transition ${
+                          checked
+                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                            : 'border-slate-800 bg-[#0b0f17] text-slate-300 hover:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5">
+                          {checked ? (
+                            <CheckSquare className="h-4 w-4 shrink-0 text-emerald-400" />
+                          ) : (
+                            <Square className="h-4 w-4 shrink-0 text-slate-500" />
+                          )}
+                          <span className="font-medium">{item}</span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* RISK MANAGEMENT SUB-HEADING */}
+                <div className="mt-4 border-t border-slate-800 pt-3">
+                  <div className="mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-rose-300">
+                    <ShieldCheck className="h-3.5 w-3.5 text-amber-400" />
+                    Risk Management
+                  </div>
+                  <div className="space-y-1.5">
+                    {RISK_MANAGEMENT_ITEMS.map((item) => {
+                      const checked = checklist.includes(item);
+                      let statusBadge: { ok: boolean; text: string } | null =
+                        null;
+
+                      if (hasEntrySl) {
+                        if (item === 'Risk less than 1%') {
+                          statusBadge = {
+                            ok: isRiskUnder1Pct,
+                            text: `${riskPct.toFixed(2)}%`,
+                          };
+                        } else if (item === 'Daily limit max 2.5% risk') {
+                          statusBadge = {
+                            ok: isDailyWithinLimit,
+                            text: `${totalDayRiskPct.toFixed(2)}%/2.5%`,
+                          };
+                        } else if (item === 'Max 70 Pips SL') {
+                          statusBadge = {
+                            ok: isSlWithinLimit,
+                            text: `${slPips.toFixed(1)}p`,
+                          };
+                        }
+                      }
+
+                      return (
+                        <button
+                          key={item}
+                          type="button"
+                          onClick={() => toggleChecklistItem(item)}
+                          className={`flex w-full items-center justify-between rounded-lg border px-3 py-1.5 text-left text-xs transition ${
+                            checked
+                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                              : 'border-slate-800 bg-[#0b0f17] text-slate-300 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5">
+                            {checked ? (
+                              <CheckSquare className="h-4 w-4 shrink-0 text-emerald-400" />
+                            ) : (
+                              <Square className="h-4 w-4 shrink-0 text-slate-500" />
+                            )}
+                            <span className="font-medium">{item}</span>
+                          </div>
+
+                          {statusBadge && (
+                            <span
+                              className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                statusBadge.ok
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : 'bg-rose-500/20 text-rose-300'
+                              }`}
+                            >
+                              {statusBadge.ok ? (
+                                <CheckCircle2 className="h-3 w-3" />
+                              ) : (
+                                <AlertTriangle className="h-3 w-3" />
+                              )}
+                              {statusBadge.text}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="mt-3 flex items-center justify-between text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setChecklist([...CHECKLIST_ITEMS])}
+                    className="text-amber-400 hover:text-amber-300"
+                  >
+                    Check All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChecklist([])}
+                    className="text-slate-400 hover:text-slate-200"
+                  >
+                    Uncheck All
+                  </button>
+                </div>
+              </div>
+
+              {/* Desktop Submit Buttons stay here; also work cleanly on mobile */}
+              <div className="mt-4 hidden items-center justify-end gap-2 border-t border-slate-800 pt-3 lg:flex">
+                <button
+                  type="button"
+                  onClick={onToggleOpen}
+                  className="rounded-lg border border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-5 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  Save Current {mode === 'Real' ? accountLabel : 'BackTest'} Trade
+                </button>
+              </div>
+            </div>
+
+            {/* TRADE INPUTS: order-2 (below checklist on mobile), lg:order-1 (LEFT side on desktop) */}
+            <div className="order-2 space-y-4 lg:order-1 lg:col-span-7">
               <div className="grid gap-3 sm:grid-cols-3">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-300">
@@ -488,7 +685,7 @@ export function CurrentTradeBar({
               <div className="space-y-3 rounded-xl border border-slate-800 bg-[#131a29] p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                    Pre-filled Gold Prices (Edit easily)
+                    Pre-filled Gold Prices (Click to edit)
                   </span>
                   <div className="flex flex-wrap gap-1">
                     {[
@@ -550,7 +747,6 @@ export function CurrentTradeBar({
                   </div>
                 </div>
 
-                {/* Live Auto-Calculated Metrics */}
                 <div className="grid grid-cols-2 gap-2 rounded-lg border border-slate-800 bg-[#0b0f17] p-3 text-xs sm:grid-cols-4">
                   <div>
                     <div className="text-[10px] uppercase text-slate-400">
@@ -570,9 +766,13 @@ export function CurrentTradeBar({
                   </div>
                   <div>
                     <div className="text-[10px] uppercase text-slate-400">
-                      Auto Risk ({currency})
+                      Risk ({riskPct.toFixed(2)}%)
                     </div>
-                    <div className="mt-0.5 font-mono font-bold text-rose-300">
+                    <div
+                      className={`mt-0.5 font-mono font-bold ${
+                        isRiskUnder1Pct ? 'text-rose-300' : 'text-rose-400'
+                      }`}
+                    >
                       {hasEntrySl
                         ? `-${currency}${riskDollars.toFixed(2)}`
                         : '—'}
@@ -664,52 +864,44 @@ export function CurrentTradeBar({
                 {realizedR !== null && (
                   <div className="flex items-center justify-between rounded-md bg-[#0b0f17] px-3 py-1.5 text-xs">
                     <span className="text-slate-400">Net Result:</span>
-                    <div className="flex items-center gap-2 font-semibold">
-                      <span
-                        className={
-                          previewOutcome === 'Win'
-                            ? 'text-emerald-400'
-                            : previewOutcome === 'Loss'
-                              ? 'text-rose-400'
-                              : 'text-slate-300'
-                        }
-                      >
-                        {realizedR > 0 ? '+' : ''}
-                        {realizedR.toFixed(2)}R ({realizedPnl >= 0 ? '+' : '-'}
-                        {currency}
-                        {Math.abs(realizedPnl).toFixed(2)})
-                      </span>
-                    </div>
+                    <span
+                      className={`font-semibold ${
+                        previewOutcome === 'Win'
+                          ? 'text-emerald-400'
+                          : previewOutcome === 'Loss'
+                            ? 'text-rose-400'
+                            : 'text-slate-300'
+                      }`}
+                    >
+                      {realizedR > 0 ? '+' : ''}
+                      {realizedR.toFixed(2)}R ({realizedPnl >= 0 ? '+' : '-'}
+                      {currency}
+                      {Math.abs(realizedPnl).toFixed(2)} |{' '}
+                      {((realizedPnl / safeBalance) * 100).toFixed(2)}%)
+                    </span>
                   </div>
                 )}
               </div>
 
-              {/* Setup + Screenshot Paste/Upload */}
+              {/* Session Tag (ONLY Asia, London, NY AM, NY PM) + Screenshot Paste */}
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-300">
-                    Setup / Session Tag
+                  <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                    Session Tag *
                   </label>
-                  <input
-                    type="text"
-                    value={setup}
-                    onChange={(e) => setSetup(e.target.value)}
-                    placeholder="London Sweep, NY Open..."
-                    className="w-full rounded-lg border border-slate-700 bg-[#0b0f17] px-3 py-2 text-xs text-slate-100 outline-none focus:border-amber-500"
-                  />
-                  <div className="mt-1.5 flex flex-wrap gap-1">
-                    {SETUP_SUGGESTIONS.map((s) => (
+                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                    {SESSION_OPTIONS.map((opt) => (
                       <button
-                        key={s}
+                        key={opt}
                         type="button"
-                        onClick={() => setSetup(s)}
-                        className={`rounded px-1.5 py-0.5 text-[10px] ${
-                          setup === s
-                            ? 'bg-amber-500/20 text-amber-300'
-                            : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                        onClick={() => setSession(opt)}
+                        className={`rounded-lg border px-2 py-2 text-xs font-semibold transition ${
+                          session === opt
+                            ? 'border-amber-500/70 bg-amber-500/20 text-amber-300'
+                            : 'border-slate-700/80 bg-[#0b0f17] text-slate-400 hover:text-slate-200'
                         }`}
                       >
-                        {s}
+                        {opt}
                       </button>
                     ))}
                   </div>
@@ -769,122 +961,55 @@ export function CurrentTradeBar({
                 </div>
               </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-300">
-                  Trade Notes
-                </label>
-                <textarea
-                  rows={2}
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Confluence notes, execution discipline, emotions..."
-                  className="w-full rounded-lg border border-slate-700 bg-[#0b0f17] px-3 py-2 text-xs text-slate-100 outline-none focus:border-amber-500"
-                />
-              </div>
-            </div>
-
-            {/* RIGHT SIDE: Strategy Confluence Checklist */}
-            <div className="flex flex-col justify-between rounded-xl border border-slate-800 bg-[#131a29] p-4 lg:col-span-5">
-              <div>
-                <div className="mb-3 flex items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-amber-400">
-                      Current Trade Checklist
-                    </h3>
-                    <p className="text-[11px] text-slate-400">
-                      Verify every confluence before executing XAUUSD
-                    </p>
-                  </div>
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                      checklistScore === totalChecklist
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : checklistScore >= 6
-                          ? 'bg-amber-500/20 text-amber-300'
-                          : 'bg-slate-800 text-slate-300'
-                    }`}
-                  >
-                    {checklistScore} / {totalChecklist}
-                  </span>
-                </div>
-
-                <div className="mb-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
-                  <div
-                    className={`h-full transition-all ${
-                      checklistScore === totalChecklist
-                        ? 'bg-emerald-500'
-                        : 'bg-amber-500'
-                    }`}
-                    style={{
-                      width: `${(checklistScore / totalChecklist) * 100}%`,
-                    }}
+              {/* Trading Notes + Mistakes */}
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-rose-300">
+                    Mistakes
+                  </label>
+                  <input
+                    type="text"
+                    value={mistakes}
+                    onChange={(e) => setMistakes(e.target.value)}
+                    placeholder="None, FOMO, Over-risked..."
+                    className="w-full rounded-lg border border-rose-500/30 bg-[#0b0f17] px-3 py-2 text-xs text-slate-100 outline-none focus:border-rose-400"
                   />
-                </div>
-
-                <div className="space-y-1.5">
-                  {CHECKLIST_ITEMS.map((item) => {
-                    const checked = checklist.includes(item);
-                    const isRiskRow = item.includes('Max 70 Pips SL');
-                    return (
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {MISTAKE_PRESETS.map((m) => (
                       <button
-                        key={item}
+                        key={m}
                         type="button"
-                        onClick={() => toggleChecklistItem(item)}
-                        className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs transition ${
-                          checked
-                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
-                            : 'border-slate-800 bg-[#0b0f17] text-slate-300 hover:border-slate-700'
+                        onClick={() => setMistakes(m)}
+                        className={`rounded px-1.5 py-0.5 text-[10px] ${
+                          mistakes === m
+                            ? m === 'None'
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-rose-500/20 text-rose-300'
+                            : 'bg-slate-800 text-slate-400 hover:text-slate-200'
                         }`}
                       >
-                        <div className="flex items-center gap-2.5">
-                          {checked ? (
-                            <CheckSquare className="h-4 w-4 shrink-0 text-emerald-400" />
-                          ) : (
-                            <Square className="h-4 w-4 shrink-0 text-slate-500" />
-                          )}
-                          <span className="font-medium">{item}</span>
-                        </div>
-
-                        {isRiskRow && hasEntrySl && (
-                          <span
-                            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                              isSlWithinLimit
-                                ? 'bg-emerald-500/20 text-emerald-300'
-                                : 'bg-rose-500/20 text-rose-300'
-                            }`}
-                          >
-                            {isSlWithinLimit ? (
-                              <CheckCircle2 className="h-3 w-3" />
-                            ) : (
-                              <AlertTriangle className="h-3 w-3" />
-                            )}
-                            {slPips.toFixed(1)}p
-                          </span>
-                        )}
+                        {m}
                       </button>
-                    );
-                  })}
+                    ))}
+                  </div>
                 </div>
 
-                <div className="mt-3 flex items-center justify-between text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setChecklist([...CHECKLIST_ITEMS])}
-                    className="text-amber-400 hover:text-amber-300"
-                  >
-                    Check All
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setChecklist([])}
-                    className="text-slate-400 hover:text-slate-200"
-                  >
-                    Uncheck All
-                  </button>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-300">
+                    Trading Notes
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="Confluence notes, execution discipline, emotions..."
+                    className="w-full rounded-lg border border-slate-700 bg-[#0b0f17] px-3 py-2 text-xs text-slate-100 outline-none focus:border-amber-500"
+                  />
                 </div>
               </div>
 
-              <div className="mt-4 flex items-center justify-end gap-2 border-t border-slate-800 pt-3">
+              {/* Mobile Submit Buttons */}
+              <div className="flex items-center justify-end gap-2 border-t border-slate-800 pt-3 lg:hidden">
                 <button
                   type="button"
                   onClick={onToggleOpen}
@@ -897,7 +1022,7 @@ export function CurrentTradeBar({
                   className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-5 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400"
                 >
                   <Upload className="h-3.5 w-3.5" />
-                  Save Current {mode} Trade
+                  Save Current {mode === 'Real' ? accountLabel : 'BackTest'} Trade
                 </button>
               </div>
             </div>

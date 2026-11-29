@@ -1,10 +1,12 @@
 import * as XLSX from 'xlsx';
-import type {
-  Direction,
-  JournalMode,
-  JournalSettings,
-  Trade,
-  TradeCategory,
+import {
+  REAL_ACCOUNTS,
+  type Direction,
+  type JournalMode,
+  type JournalSettings,
+  type RealAccountKey,
+  type Trade,
+  type TradeCategory,
 } from '../types/trade';
 import {
   calculatePlannedRRR,
@@ -20,9 +22,10 @@ interface ExcelTradeRow {
   Date: string;
   Pair: string;
   Mode: string;
+  Account: string;
   Category: string;
   Direction: string;
-  Setup: string;
+  Session: string;
   EntryPrice: number;
   StopLoss: number;
   TakeProfit: number;
@@ -35,6 +38,7 @@ interface ExcelTradeRow {
   PnL: number;
   Outcome: string;
   Checklist: string;
+  Mistakes: string;
   Notes: string;
   ImageDriveFileId: string;
   ImageDriveUrl: string;
@@ -50,9 +54,10 @@ function tradesToSheetRows(trades: Trade[]): ExcelTradeRow[] {
         Date: '',
         Pair: 'XAUUSD',
         Mode: '',
+        Account: '',
         Category: '',
         Direction: 'Long',
-        Setup: '',
+        Session: '',
         EntryPrice: 0,
         StopLoss: 0,
         TakeProfit: 0,
@@ -65,6 +70,7 @@ function tradesToSheetRows(trades: Trade[]): ExcelTradeRow[] {
         PnL: 0,
         Outcome: '',
         Checklist: '',
+        Mistakes: '',
         Notes: '',
         ImageDriveFileId: '',
         ImageDriveUrl: '',
@@ -78,9 +84,10 @@ function tradesToSheetRows(trades: Trade[]): ExcelTradeRow[] {
     Date: t.date,
     Pair: 'XAUUSD',
     Mode: t.mode,
+    Account: t.accountKey,
     Category: t.tradeCategory,
     Direction: t.direction,
-    Setup: t.setup || '',
+    Session: t.setup || '',
     EntryPrice: t.entryPrice,
     StopLoss: t.stopLoss,
     TakeProfit: t.takeProfit,
@@ -93,6 +100,7 @@ function tradesToSheetRows(trades: Trade[]): ExcelTradeRow[] {
     PnL: Number(t.pnl.toFixed(2)),
     Outcome: getOutcome(t.rMultiple),
     Checklist: t.checklist.join(', '),
+    Mistakes: t.mistakes || '',
     Notes: t.notes || '',
     ImageDriveFileId: t.imageDriveFileId || '',
     ImageDriveUrl: t.imageDriveUrl || '',
@@ -100,48 +108,51 @@ function tradesToSheetRows(trades: Trade[]): ExcelTradeRow[] {
   }));
 }
 
-function buildAnalyticsRows(trades: Trade[], label: string) {
-  const analytics = computeAnalytics(trades);
-  return [
-    { Metric: `Trades (${label} XAUUSD)`, Value: analytics.totalTrades },
-    { Metric: 'Wins / Losses', Value: `${analytics.wins} / ${analytics.losses}` },
-    { Metric: 'Win Rate (%)', Value: Number(analytics.winRate.toFixed(2)) },
-    { Metric: 'Expected R / Trade', Value: Number(analytics.expectedR.toFixed(3)) },
-    { Metric: 'Avg Win R', Value: Number(analytics.avgWinR.toFixed(3)) },
-    { Metric: 'Avg Loss R', Value: Number(analytics.avgLossR.toFixed(3)) },
-    {
-      Metric: 'RRR Ratio (Risk:Reward)',
-      Value: Number.isFinite(analytics.rrrRatio)
-        ? `1:${analytics.rrrRatio.toFixed(2)}`
-        : 'Infinity',
-    },
-    {
-      Metric: 'Breakeven Win Rate Needed (%)',
-      Value: Number(analytics.breakevenWinRate.toFixed(2)),
-    },
-    { Metric: 'Best Trade (R)', Value: Number(analytics.bestTradeR.toFixed(2)) },
-    { Metric: 'Worst Trade (R)', Value: Number(analytics.worstTradeR.toFixed(2)) },
-    { Metric: 'Total R (Sum)', Value: Number(analytics.totalR.toFixed(3)) },
-    {
-      Metric: 'Profit Factor',
-      Value: Number.isFinite(analytics.profitFactor)
-        ? Number(analytics.profitFactor.toFixed(2))
-        : 'Infinity',
-    },
-    { Metric: 'Max Drawdown (R)', Value: Number(analytics.maxDrawdownR.toFixed(2)) },
-    {
-      Metric: 'Max Win Streak',
-      Value: `${analytics.maxWinStreakCount} (${analytics.maxWinStreakR.toFixed(2)}R)`,
-    },
-    {
-      Metric: 'Max Loss Streak',
-      Value: `${analytics.maxLossStreakCount} (${analytics.maxLossStreakR.toFixed(2)}R)`,
-    },
-    {
-      Metric: 'Total Return (Actual Lot P&L)',
-      Value: Number(analytics.actualTotalPnl.toFixed(2)),
-    },
-  ];
+function buildAnalyticsRows(
+  realByAccount: Record<RealAccountKey, Trade[]>,
+  backTestTrades: Trade[],
+  settings: JournalSettings
+) {
+  const rows: Array<{
+    Sheet: string;
+    StartingBalance: number;
+    CurrentBalance: number;
+    Trades: number;
+    WinRatePct: number;
+    TotalR: number;
+    NetPnL: number;
+    ReturnPct: number;
+  }> = [];
+
+  for (const acc of REAL_ACCOUNTS) {
+    const startBal =
+      acc.key === 'new' ? settings.newAccountBalance : acc.defaultBalance;
+    const a = computeAnalytics(realByAccount[acc.key] ?? [], startBal);
+    rows.push({
+      Sheet: acc.sheetName,
+      StartingBalance: a.accountBalanceStart,
+      CurrentBalance: Number(a.accountBalanceCurrent.toFixed(2)),
+      Trades: a.totalTrades,
+      WinRatePct: Number(a.winRate.toFixed(2)),
+      TotalR: Number(a.totalR.toFixed(2)),
+      NetPnL: Number(a.actualTotalPnl.toFixed(2)),
+      ReturnPct: Number(a.accountReturnPct.toFixed(2)),
+    });
+  }
+
+  const btA = computeAnalytics(backTestTrades, settings.backTestBalance);
+  rows.push({
+    Sheet: 'BackTest',
+    StartingBalance: btA.accountBalanceStart,
+    CurrentBalance: Number(btA.accountBalanceCurrent.toFixed(2)),
+    Trades: btA.totalTrades,
+    WinRatePct: Number(btA.winRate.toFixed(2)),
+    TotalR: Number(btA.totalR.toFixed(2)),
+    NetPnL: Number(btA.actualTotalPnl.toFixed(2)),
+    ReturnPct: Number(btA.accountReturnPct.toFixed(2)),
+  });
+
+  return rows;
 }
 
 const TRADE_COL_WIDTHS = [
@@ -151,7 +162,8 @@ const TRADE_COL_WIDTHS = [
   { wch: 10 },
   { wch: 10 },
   { wch: 10 },
-  { wch: 18 },
+  { wch: 10 },
+  { wch: 12 },
   { wch: 12 },
   { wch: 12 },
   { wch: 12 },
@@ -164,6 +176,7 @@ const TRADE_COL_WIDTHS = [
   { wch: 12 },
   { wch: 12 },
   { wch: 36 },
+  { wch: 24 },
   { wch: 36 },
   { wch: 24 },
   { wch: 32 },
@@ -171,41 +184,51 @@ const TRADE_COL_WIDTHS = [
 ];
 
 export function buildWorkbook(
-  realTrades: Trade[],
+  realByAccount: Record<RealAccountKey, Trade[]>,
   backTestTrades: Trade[],
   settings: JournalSettings
 ): XLSX.WorkBook {
-  const realSheet = XLSX.utils.json_to_sheet(tradesToSheetRows(realTrades));
-  realSheet['!cols'] = TRADE_COL_WIDTHS;
+  const wb = XLSX.utils.book_new();
+
+  for (const acc of REAL_ACCOUNTS) {
+    const sheet = XLSX.utils.json_to_sheet(
+      tradesToSheetRows(realByAccount[acc.key] ?? [])
+    );
+    sheet['!cols'] = TRADE_COL_WIDTHS;
+    XLSX.utils.book_append_sheet(wb, sheet, acc.sheetName);
+  }
 
   const backTestSheet = XLSX.utils.json_to_sheet(
     tradesToSheetRows(backTestTrades)
   );
   backTestSheet['!cols'] = TRADE_COL_WIDTHS;
+  XLSX.utils.book_append_sheet(wb, backTestSheet, 'BackTest');
 
-  const realAnalyticsSheet = XLSX.utils.json_to_sheet(
-    buildAnalyticsRows(realTrades, 'Real')
+  const analyticsSheet = XLSX.utils.json_to_sheet(
+    buildAnalyticsRows(realByAccount, backTestTrades, settings)
   );
-  realAnalyticsSheet['!cols'] = [{ wch: 34 }, { wch: 22 }];
-
-  const backTestAnalyticsSheet = XLSX.utils.json_to_sheet(
-    buildAnalyticsRows(backTestTrades, 'BackTest')
-  );
-  backTestAnalyticsSheet['!cols'] = [{ wch: 34 }, { wch: 22 }];
+  analyticsSheet['!cols'] = [
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 10 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 14 },
+    { wch: 12 },
+  ];
+  XLSX.utils.book_append_sheet(wb, analyticsSheet, 'Analytics_Summary');
 
   const settingsSheet = XLSX.utils.json_to_sheet([
     { Key: 'defaultLotSize', Value: settings.defaultLotSize },
+    { Key: 'newAccountBalance', Value: settings.newAccountBalance },
+    { Key: 'backTestBalance', Value: settings.backTestBalance },
     { Key: 'currency', Value: settings.currency },
     { Key: 'spreadsheetId', Value: settings.spreadsheetId },
   ]);
-  settingsSheet['!cols'] = [{ wch: 20 }, { wch: 38 }];
-
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, realSheet, 'Real');
-  XLSX.utils.book_append_sheet(wb, backTestSheet, 'BackTest');
-  XLSX.utils.book_append_sheet(wb, realAnalyticsSheet, 'Real_Analytics');
-  XLSX.utils.book_append_sheet(wb, backTestAnalyticsSheet, 'BackTest_Analytics');
+  settingsSheet['!cols'] = [{ wch: 22 }, { wch: 38 }];
   XLSX.utils.book_append_sheet(wb, settingsSheet, 'Settings');
+
   return wb;
 }
 
@@ -214,11 +237,11 @@ export function workbookToArrayBuffer(wb: XLSX.WorkBook): ArrayBuffer {
 }
 
 export function downloadExcelFile(
-  realTrades: Trade[],
+  realByAccount: Record<RealAccountKey, Trade[]>,
   backTestTrades: Trade[],
   settings: JournalSettings
 ): void {
-  const wb = buildWorkbook(realTrades, backTestTrades, settings);
+  const wb = buildWorkbook(realByAccount, backTestTrades, settings);
   const dateStr = new Date().toISOString().slice(0, 10);
   const baseName =
     settings.driveFileName.replace(/\.xlsx$/i, '') || 'xauusd-trading-journal';
@@ -233,6 +256,7 @@ function parseDirection(val: unknown): Direction {
 function parseSheetRows(
   sheet: XLSX.WorkSheet,
   forcedMode: JournalMode,
+  forcedAccountKey: RealAccountKey,
   defaultLotSize: number
 ): Trade[] {
   const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet);
@@ -305,13 +329,20 @@ function parseSheetRows(
       : [];
 
     trades.push({
-      id: String(row.ID ?? row.id ?? `import-${forcedMode}-${Date.now()}-${index}`),
+      id: String(
+        row.ID ??
+          row.id ??
+          `import-${forcedMode}-${forcedAccountKey}-${Date.now()}-${index}`
+      ),
       date: normalizedDate,
       pair: 'XAUUSD',
       mode: forcedMode,
+      accountKey: forcedAccountKey,
       tradeCategory,
       direction,
-      setup: String(row.Setup ?? row.Strategy ?? row.setup ?? '').trim(),
+      setup: String(
+        row.Session ?? row.Setup ?? row.Strategy ?? row.setup ?? ''
+      ).trim(),
       entryPrice,
       stopLoss,
       takeProfit,
@@ -323,6 +354,7 @@ function parseSheetRows(
       rMultiple,
       pnl: Number.isFinite(pnl) ? pnl : rMultiple * riskAmount,
       checklist,
+      mistakes: String(row.Mistakes ?? row.mistakes ?? '').trim(),
       notes: String(row.Notes ?? row.notes ?? '').trim(),
       imageDriveFileId: String(row.ImageDriveFileId ?? '').trim() || undefined,
       imageDriveUrl: String(row.ImageDriveUrl ?? '').trim() || undefined,
@@ -337,9 +369,10 @@ export function parseWorkbookBuffer(
   buffer: ArrayBuffer,
   defaultLotSize = 0.1
 ): {
-  realTrades: Trade[];
+  realByAccount: Record<RealAccountKey, Trade[]>;
   backTestTrades: Trade[];
   defaultLotSize?: number;
+  newAccountBalance?: number;
   currency?: string;
 } {
   const wb = XLSX.read(buffer, { type: 'array' });
@@ -347,21 +380,61 @@ export function parseWorkbookBuffer(
     throw new Error('The Excel file does not contain any readable sheets.');
   }
 
-  const realSheetName =
-    wb.SheetNames.find((n) => n.toLowerCase() === 'real') ??
-    wb.SheetNames.find((n) => n.toLowerCase() === 'trades');
+  const realByAccount: Record<RealAccountKey, Trade[]> = {
+    '25k': [],
+    '6k': [],
+    '5k': [],
+    new: [],
+  };
+
+  for (const acc of REAL_ACCOUNTS) {
+    const match = wb.SheetNames.find(
+      (n) => n.toLowerCase() === acc.sheetName.toLowerCase()
+    );
+    if (match) {
+      realByAccount[acc.key] = parseSheetRows(
+        wb.Sheets[match],
+        'Real',
+        acc.key,
+        defaultLotSize
+      );
+    }
+  }
+
+  // Fallback for legacy single 'Real' or 'Trades' sheet
+  if (
+    realByAccount['25k'].length === 0 &&
+    realByAccount['6k'].length === 0 &&
+    realByAccount['5k'].length === 0 &&
+    realByAccount.new.length === 0
+  ) {
+    const legacy = wb.SheetNames.find(
+      (n) => n.toLowerCase() === 'real' || n.toLowerCase() === 'trades'
+    );
+    if (legacy) {
+      realByAccount['25k'] = parseSheetRows(
+        wb.Sheets[legacy],
+        'Real',
+        '25k',
+        defaultLotSize
+      );
+    }
+  }
+
   const backTestSheetName = wb.SheetNames.find(
     (n) => n.toLowerCase() === 'backtest'
   );
-
-  const realTrades = realSheetName
-    ? parseSheetRows(wb.Sheets[realSheetName], 'Real', defaultLotSize)
-    : [];
   const backTestTrades = backTestSheetName
-    ? parseSheetRows(wb.Sheets[backTestSheetName], 'BackTest', defaultLotSize)
+    ? parseSheetRows(
+        wb.Sheets[backTestSheetName],
+        'BackTest',
+        '25k',
+        defaultLotSize
+      )
     : [];
 
   let parsedLotSize: number | undefined;
+  let newAccountBalance: number | undefined;
   let currency: string | undefined;
   const settingsSheetName = wb.SheetNames.find(
     (n) => n.toLowerCase() === 'settings'
@@ -374,11 +447,20 @@ export function parseWorkbookBuffer(
       if (r.Key === 'defaultLotSize' && Number(r.Value) > 0) {
         parsedLotSize = Number(r.Value);
       }
+      if (r.Key === 'newAccountBalance' && Number(r.Value) > 0) {
+        newAccountBalance = Number(r.Value);
+      }
       if (r.Key === 'currency' && typeof r.Value === 'string') {
         currency = r.Value;
       }
     }
   }
 
-  return { realTrades, backTestTrades, defaultLotSize: parsedLotSize, currency };
+  return {
+    realByAccount,
+    backTestTrades,
+    defaultLotSize: parsedLotSize,
+    newAccountBalance,
+    currency,
+  };
 }

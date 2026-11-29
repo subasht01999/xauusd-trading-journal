@@ -2,15 +2,52 @@ import type {
   Direction,
   EquityPoint,
   JournalAnalytics,
+  JournalMode,
+  JournalSettings,
   Outcome,
+  REAL_ACCOUNTS,
+  RealAccountKey,
   SetupStats,
   StreakInfo,
   Trade,
 } from '../types/trade';
 
-// Standard XAUUSD contract: 1.00 lot = 100 oz ($100 per $1.00 move; 1 pip = $0.10 price move)
 export const XAUUSD_CONTRACT_SIZE = 100;
 export const MAX_ALLOWED_SL_PIPS = 70;
+export const MAX_TRADE_RISK_PCT = 1.0;
+export const MAX_DAILY_RISK_PCT = 2.5;
+
+export function getAccountStartingBalance(
+  mode: JournalMode,
+  accountKey: RealAccountKey,
+  settings: JournalSettings,
+  accountsMeta: typeof REAL_ACCOUNTS
+): number {
+  if (mode === 'BackTest') {
+    return settings.backTestBalance > 0 ? settings.backTestBalance : 10000;
+  }
+  if (accountKey === 'new') {
+    return settings.newAccountBalance > 0 ? settings.newAccountBalance : 10000;
+  }
+  const found = accountsMeta.find((a) => a.key === accountKey);
+  return found ? found.defaultBalance : 25000;
+}
+
+export function getDailyRiskDollars(
+  trades: Trade[],
+  datePrefix: string,
+  excludeTradeId?: string
+): number {
+  const day = datePrefix.slice(0, 10);
+  if (!day) return 0;
+  return trades.reduce((sum, t) => {
+    if (excludeTradeId && t.id === excludeTradeId) return sum;
+    if (t.date.slice(0, 10) === day) {
+      return sum + (Number(t.riskAmount) || 0);
+    }
+    return sum;
+  }, 0);
+}
 
 export function getOutcome(rMultiple: number): Outcome {
   if (rMultiple > 0.0001) return 'Win';
@@ -95,9 +132,13 @@ export function sortTradesChronologically(trades: Trade[]): Trade[] {
   });
 }
 
-export function computeAnalytics(trades: Trade[]): JournalAnalytics {
+export function computeAnalytics(
+  trades: Trade[],
+  startingBalance = 25000
+): JournalAnalytics {
   const ordered = sortTradesChronologically(trades);
   const totalTrades = ordered.length;
+  const safeStartBalance = startingBalance > 0 ? startingBalance : 25000;
 
   if (totalTrades === 0) {
     return {
@@ -121,6 +162,9 @@ export function computeAnalytics(trades: Trade[]): JournalAnalytics {
       maxLossStreakCount: 0,
       maxLossStreakR: 0,
       actualTotalPnl: 0,
+      accountBalanceStart: safeStartBalance,
+      accountBalanceCurrent: safeStartBalance,
+      accountReturnPct: 0,
       avgRiskDollars: 0,
       currentStreak: null,
       streaks: [],
@@ -159,6 +203,7 @@ export function computeAnalytics(trades: Trade[]): JournalAnalytics {
       losses: number;
       breakevens: number;
       totalR: number;
+      totalPnl: number;
       grossWinR: number;
       grossLossR: number;
     }
@@ -239,11 +284,13 @@ export function computeAnalytics(trades: Trade[]): JournalAnalytics {
       losses: 0,
       breakevens: 0,
       totalR: 0,
+      totalPnl: 0,
       grossWinR: 0,
       grossLossR: 0,
     };
     existing.trades += 1;
     existing.totalR += r;
+    existing.totalPnl += pnl;
     if (outcome === 'Win') {
       existing.wins += 1;
       existing.grossWinR += r;
@@ -330,11 +377,15 @@ export function computeAnalytics(trades: Trade[]): JournalAnalytics {
         breakevens: data.breakevens,
         winRate: (data.wins / data.trades) * 100,
         totalR: data.totalR,
+        totalPnl: data.totalPnl,
         avgR: data.totalR / data.trades,
         profitFactor: pf,
       };
     })
     .sort((a, b) => b.totalR - a.totalR);
+
+  const accountBalanceCurrent = safeStartBalance + actualTotalPnl;
+  const accountReturnPct = (actualTotalPnl / safeStartBalance) * 100;
 
   return {
     totalTrades,
@@ -357,6 +408,9 @@ export function computeAnalytics(trades: Trade[]): JournalAnalytics {
     maxLossStreakCount,
     maxLossStreakR,
     actualTotalPnl,
+    accountBalanceStart: safeStartBalance,
+    accountBalanceCurrent,
+    accountReturnPct,
     avgRiskDollars: totalRiskDollars / totalTrades,
     currentStreak: streaks.length > 0 ? streaks[streaks.length - 1] : null,
     streaks,

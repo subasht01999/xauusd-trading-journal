@@ -319,19 +319,19 @@ export function EquityCurveTab({ analytics, currency }: EquityCurveTabProps) {
         </div>
       </div>
 
-      {/* Setup / Strategy Breakdown */}
+      {/* Session Breakdown */}
       <div className="rounded-xl border border-slate-800 bg-[#131926] p-5">
         <h3 className="text-sm font-semibold text-slate-100">
-          XAUUSD Performance by Setup / Strategy
+          XAUUSD Performance by Session
         </h3>
         <p className="mb-3 text-xs text-slate-400">
-          See which Gold setups deliver the highest expectancy and profit factor.
+          Compare Asia, London, NY AM, and NY PM sessions to focus on your best hours.
         </p>
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">
             <thead>
               <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
-                <th className="py-2 pr-4 font-medium">Setup</th>
+                <th className="py-2 pr-4 font-medium">Session</th>
                 <th className="px-3 py-2 text-right font-medium">Trades</th>
                 <th className="px-3 py-2 text-right font-medium">W / L</th>
                 <th className="px-3 py-2 text-right font-medium">Win Rate</th>

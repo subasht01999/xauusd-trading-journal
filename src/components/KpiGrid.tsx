@@ -1,10 +1,12 @@
 import { HelpCircle, Sparkles } from 'lucide-react';
 import { useState } from 'react';
 import type { JournalAnalytics, JournalMode } from '../types/trade';
+import { formatCurrency } from '../utils/analytics';
 
 interface KpiGridProps {
   analytics: JournalAnalytics;
   mode: JournalMode;
+  accountLabel: string;
   currency: string;
   showExplanations: boolean;
   onToggleExplanations: () => void;
@@ -22,11 +24,14 @@ interface KpiCardItem {
 export function KpiGrid({
   analytics,
   mode,
+  accountLabel,
   currency,
   showExplanations,
   onToggleExplanations,
 }: KpiGridProps) {
   const [activeHelpIndex, setActiveHelpIndex] = useState<number | null>(null);
+
+  const sheetTitle = mode === 'Real' ? `REAL ${accountLabel}` : 'BACKTEST';
 
   const rrrDisplay = Number.isFinite(analytics.rrrRatio)
     ? `1:${analytics.rrrRatio.toFixed(2)}`
@@ -43,9 +48,9 @@ export function KpiGrid({
 
   const cards: KpiCardItem[] = [
     {
-      label: `TRADES (${mode.toUpperCase()} • XAUUSD)`,
+      label: `TRADES (${sheetTitle})`,
       value: String(analytics.totalTrades),
-      explanation: `Total number of closed ${mode} Gold (XAUUSD) trades. Switch between Real and BackTest at the top to compare live vs backtested results.`,
+      explanation: `Total closed XAUUSD trades in ${sheetTitle}. Switch between 25k, 6k, 5k, New Account, or BackTest at the top.`,
     },
     {
       label: 'WINS / LOSSES',
@@ -68,7 +73,7 @@ export function KpiGrid({
       badgeTone:
         analytics.winRate >= analytics.breakevenWinRate ? 'good' : 'bad',
       explanation:
-        'Percentage of all XAUUSD trades that ended in profit. Compare this against "Breakeven Win Rate Needed" to know if your edge is profitable.',
+        'Percentage of trades that ended in profit. Compare this against "Breakeven Win Rate Needed" to know if your edge is profitable.',
     },
     {
       label: 'EXPECTED R / TRADE',
@@ -86,7 +91,7 @@ export function KpiGrid({
       label: 'AVG WIN R',
       value: analytics.avgWinR.toFixed(3),
       explanation:
-        'Average reward on winning trades expressed in Risk units (R). For example, 3.00R means your average winner makes 3× your initial risk.',
+        'Average reward on winning trades expressed in Risk units (R).',
     },
     {
       label: 'AVG LOSS R',
@@ -98,25 +103,25 @@ export function KpiGrid({
       label: 'RRR RATIO (RISK:REWARD)',
       value: rrrDisplay,
       explanation:
-        'Ratio of your Average Win to your Average Loss. A 1:3.00 ratio means your average winning trade is 3.00× larger than your average losing trade.',
+        'Ratio of Average Win to Average Loss. A 1:3.00 ratio means your average win is 3× your average loss.',
     },
     {
       label: 'BREAKEVEN WIN RATE NEEDED',
       value: `${analytics.breakevenWinRate.toFixed(2)}%`,
       explanation:
-        'Minimum win rate required to break even given your Risk:Reward ratio. Anything above this win rate generates net profit.',
+        'Minimum win rate required to break even given your Risk:Reward ratio.',
     },
     {
       label: 'BEST TRADE (R)',
       value: analytics.bestTradeR.toFixed(2),
       explanation:
-        'Highest single-trade R-multiple achieved on XAUUSD. Click that trade to review its checklist, notes, and chart image.',
+        'Highest single-trade R-multiple achieved on XAUUSD. Click that trade to review its checklist, mistakes, notes, and chart image.',
     },
     {
       label: 'WORST TRADE (R)',
       value: analytics.worstTradeR.toFixed(2),
       explanation:
-        'Largest single-trade loss in R. Values worse than -1.00R usually mean slippage or widening your stop loss.',
+        'Largest single-trade loss in R. Values worse than -1.00R usually mean slippage or widening stops.',
     },
     {
       label: 'TOTAL R (SUM)',
@@ -127,8 +132,7 @@ export function KpiGrid({
           : analytics.totalR < 0
             ? 'text-rose-400'
             : 'text-slate-100',
-      explanation:
-        'Net cumulative R earned across all Gold trades. Measuring in R lets you evaluate skill independently of lot size.',
+      explanation: 'Net cumulative R earned across all Gold trades.',
     },
     {
       label: 'PROFIT FACTOR',
@@ -148,13 +152,13 @@ export function KpiGrid({
             ? 'warn'
             : 'bad',
       explanation:
-        'Gross winning R divided by gross losing R. Above 1.00 is profitable; 1.25–1.50 is solid; 2.00+ is exceptional.',
+        'Gross winning R divided by gross losing R. Above 1.00 is profitable; 1.50+ is strong.',
     },
     {
       label: 'MAX DRAWDOWN (R)',
       value: analytics.maxDrawdownR.toFixed(2),
       explanation:
-        'Largest peak-to-trough drop in cumulative R. Knowing this helps you size lot size so a normal losing run will not hurt your account.',
+        'Largest peak-to-trough drop in cumulative R.',
     },
     {
       label: 'WIN STREAK',
@@ -166,23 +170,86 @@ export function KpiGrid({
       label: 'LOSS STREAK',
       value: `${analytics.maxLossStreakCount} (${analytics.maxLossStreakR.toFixed(2)}R)`,
       explanation:
-        'Longest consecutive losing streak and total R lost during it. Expect streaks like this naturally—keep lot sizing consistent.',
+        'Longest consecutive losing streak and total R lost during it.',
     },
     {
-      label: 'TOTAL RETURN (LOT P&L)',
+      label: `TOTAL RETURN (${accountLabel.toUpperCase()})`,
       value: analytics.actualTotalPnl.toFixed(2),
+      badge: `${analytics.accountReturnPct >= 0 ? '+' : ''}${analytics.accountReturnPct.toFixed(2)}%`,
+      badgeTone:
+        analytics.accountReturnPct > 0
+          ? 'good'
+          : analytics.accountReturnPct < 0
+            ? 'bad'
+            : 'neutral',
       valueClass:
         analytics.actualTotalPnl > 0
           ? 'text-emerald-400'
           : analytics.actualTotalPnl < 0
             ? 'text-rose-400'
             : 'text-slate-200',
-      explanation: `Actual net P&L (${currency}) calculated from the Lot Size, Entry, and Exit prices of your ${mode} XAUUSD trades.`,
+      explanation: `Net P&L (${currency}) and % return calculated against your ${currency}${analytics.accountBalanceStart.toLocaleString()} ${sheetTitle} account.`,
     },
   ];
 
   return (
     <div className="space-y-3">
+      {/* Account Balance & Risk Guardrail Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-800/80 bg-[#121826] px-4 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-4">
+          <span className="text-slate-400">
+            Account:{' '}
+            <strong className="text-amber-300">
+              {sheetTitle} ({formatCurrency(analytics.accountBalanceStart, currency)})
+            </strong>
+          </span>
+          <span className="text-slate-400">
+            Current Balance:{' '}
+            <strong
+              className={
+                analytics.accountBalanceCurrent >= analytics.accountBalanceStart
+                  ? 'text-emerald-400'
+                  : 'text-rose-400'
+              }
+            >
+              {formatCurrency(analytics.accountBalanceCurrent, currency)}
+            </strong>
+          </span>
+          <span className="text-slate-400">
+            Return:{' '}
+            <strong
+              className={
+                analytics.accountReturnPct >= 0
+                  ? 'text-emerald-400'
+                  : 'text-rose-400'
+              }
+            >
+              {analytics.accountReturnPct >= 0 ? '+' : ''}
+              {analytics.accountReturnPct.toFixed(2)}%
+            </strong>
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
+          <span>
+            Max 1% Risk/Trade:{' '}
+            <strong className="text-slate-200">
+              {formatCurrency(analytics.accountBalanceStart * 0.01, currency)}
+            </strong>
+          </span>
+          <span>
+            Daily Limit (2.5%):{' '}
+            <strong className="text-slate-200">
+              {formatCurrency(analytics.accountBalanceStart * 0.025, currency)}
+            </strong>
+          </span>
+          <span>
+            Max SL: <strong className="text-slate-200">70 Pips</strong>
+          </span>
+        </div>
+      </div>
+
+      {/* 16-card 2x8 grid */}
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 xl:grid-cols-8">
         {cards.map((card, idx) => {
           const isHelpOpen = activeHelpIndex === idx;
@@ -248,14 +315,16 @@ export function KpiGrid({
             <Sparkles className="h-4 w-4 shrink-0 text-amber-400" />
             {analytics.totalTrades === 0 ? (
               <span>
-                Add your first <strong>{mode} XAUUSD (Gold)</strong> trade using the{' '}
-                <strong>Current Trade</strong> bar above or the{' '}
-                <strong>Past Trade</strong> button.
+                No trades logged yet in <strong>{sheetTitle}</strong>. Open the{' '}
+                <strong>Current Trade</strong> bar above or click{' '}
+                <strong>Past</strong> to log your first XAUUSD trade.
               </span>
             ) : (
               <span>
                 <strong className="text-slate-100">
-                  {hasEdge ? `Positive ${mode} Edge:` : `${mode} Needs Tuning:`}
+                  {hasEdge
+                    ? `Positive ${sheetTitle} Edge:`
+                    : `${sheetTitle} Needs Tuning:`}
                 </strong>{' '}
                 You win{' '}
                 <strong className="text-slate-100">
@@ -277,8 +346,9 @@ export function KpiGrid({
                   {analytics.expectedR >= 0 ? '+' : ''}
                   {analytics.expectedR.toFixed(3)}R
                 </strong>{' '}
-                (avg risk {currency}
-                {analytics.avgRiskDollars.toFixed(2)}/trade).
+                (avg risk{' '}
+                {((analytics.avgRiskDollars / analytics.accountBalanceStart) * 100).toFixed(2)}
+                % per trade).
               </span>
             )}
           </div>
@@ -298,31 +368,31 @@ export function KpiGrid({
                 1. Win Rate vs Breakeven
               </div>
               <p className="mt-1 text-slate-400">
-                With a 1:3.00 Risk:Reward ratio, you only need a 25% win rate to break even. Anything higher creates net profit.
+                At 1:3.00 Risk:Reward, you only need a 25% win rate to break even. Anything higher grows your account.
               </p>
             </div>
             <div className="rounded bg-[#161e2e] p-2.5">
               <div className="font-semibold text-amber-400">
-                2. Lot Size &amp; 70 Pip Rule
+                2. Account Risk Rules
               </div>
               <p className="mt-1 text-slate-400">
-                Lot size × SL distance automatically determines your dollar risk. Keeping SL ≤ 70 pips keeps risk tightly controlled on Gold.
+                Keep risk under 1% per trade, daily risk under 2.5%, and SL ≤ 70 pips on your active account ({accountLabel}).
               </p>
             </div>
             <div className="rounded bg-[#161e2e] p-2.5">
               <div className="font-semibold text-amber-400">
-                3. Real vs BackTest Sheets
+                3. Separate Account Tables
               </div>
               <p className="mt-1 text-slate-400">
-                Keep forward-test / live trades in the Real sheet and historical chart practice in BackTest to verify your edge before risking real money.
+                25k, 6k, 5k, New Account, and BackTest each maintain separate trade tables and return % calculations.
               </p>
             </div>
             <div className="rounded bg-[#161e2e] p-2.5">
               <div className="font-semibold text-amber-400">
-                4. Max Drawdown &amp; Streaks
+                4. Mistakes &amp; Sessions
               </div>
               <p className="mt-1 text-slate-400">
-                Tracks your worst losing dip in R so you can size lots safely to survive losing streaks calmly.
+                Review Asia, London, NY AM, and NY PM stats plus logged mistakes to eliminate leaks.
               </p>
             </div>
           </div>

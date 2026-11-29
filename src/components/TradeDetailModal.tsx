@@ -1,21 +1,29 @@
 import {
+  AlertTriangle,
   CheckSquare,
   Cloud,
   Edit2,
   ExternalLink,
   Image as ImageIcon,
   Loader2,
+  ShieldCheck,
   Square,
   Trash2,
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { fetchDriveImageBlobUrl } from '../services/googleIntegrationService';
-import { CHECKLIST_ITEMS, type Trade } from '../types/trade';
+import {
+  CHECKLIST_ITEMS,
+  CONFLUENCE_CHECKLIST_ITEMS,
+  RISK_MANAGEMENT_ITEMS,
+  type Trade,
+} from '../types/trade';
 import { formatCurrency, getOutcome } from '../utils/analytics';
 
 interface TradeDetailModalProps {
   trade: Trade;
+  accountBalance: number;
   currency: string;
   driveToken: string | null;
   onClose: () => void;
@@ -26,6 +34,7 @@ interface TradeDetailModalProps {
 
 export function TradeDetailModal({
   trade,
+  accountBalance,
   currency,
   driveToken,
   onClose,
@@ -39,6 +48,9 @@ export function TradeDetailModal({
   const [zoomImage, setZoomImage] = useState(false);
 
   const outcome = getOutcome(trade.rMultiple);
+  const safeBal = accountBalance > 0 ? accountBalance : 25000;
+  const riskPct = (trade.riskAmount / safeBal) * 100;
+  const returnPct = (trade.pnl / safeBal) * 100;
 
   useEffect(() => {
     let cancelled = false;
@@ -93,7 +105,10 @@ export function TradeDetailModal({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-5 py-4">
           <div className="flex flex-wrap items-center gap-2">
             <span className="rounded-md bg-amber-500/20 px-2.5 py-1 text-xs font-bold text-amber-300 ring-1 ring-amber-500/40">
-              XAUUSD • {trade.mode.toUpperCase()}
+              XAUUSD •{' '}
+              {trade.mode === 'Real'
+                ? `REAL ${trade.accountKey.toUpperCase()}`
+                : 'BACKTEST'}
             </span>
             <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-300">
               {trade.tradeCategory}
@@ -205,7 +220,7 @@ export function TradeDetailModal({
             </div>
             <div className="rounded-lg border border-slate-800 bg-[#0d131f] p-3">
               <div className="text-[10px] uppercase tracking-wider text-slate-400">
-                Risk ({currency})
+                Risk ({riskPct.toFixed(2)}%)
               </div>
               <div className="mt-1 text-base font-semibold text-rose-300">
                 -{formatCurrency(trade.riskAmount, currency)}
@@ -230,7 +245,8 @@ export function TradeDetailModal({
             </div>
             <div className="rounded-lg border border-slate-800 bg-[#0d131f] p-3">
               <div className="text-[10px] uppercase tracking-wider text-slate-400">
-                Net Return ({currency})
+                Net P&amp;L ({returnPct >= 0 ? '+' : ''}
+                {returnPct.toFixed(2)}%)
               </div>
               <div
                 className={`mt-1 text-base font-semibold ${
@@ -247,18 +263,18 @@ export function TradeDetailModal({
             </div>
             <div className="rounded-lg border border-slate-800 bg-[#0d131f] p-3">
               <div className="text-[10px] uppercase tracking-wider text-slate-400">
-                Setup / Session
+                Session
               </div>
-              <div className="mt-1 truncate text-sm font-medium text-slate-200">
+              <div className="mt-1 text-sm font-semibold text-slate-200">
                 {trade.setup || '—'}
               </div>
             </div>
           </div>
 
-          {/* Checklist + Notes */}
+          {/* Checklist + Mistakes & Notes */}
           <div className="grid gap-4 lg:grid-cols-2">
-            <div className="rounded-xl border border-slate-800 bg-[#0d131f] p-4">
-              <div className="mb-2.5 flex items-center justify-between">
+            <div className="rounded-xl border border-slate-800 bg-[#0d131f] p-4 space-y-3">
+              <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold uppercase tracking-wider text-amber-400">
                   Strategy Confluence Checklist
                 </span>
@@ -267,7 +283,7 @@ export function TradeDetailModal({
                 </span>
               </div>
               <div className="grid gap-1.5 sm:grid-cols-2">
-                {CHECKLIST_ITEMS.map((item) => {
+                {CONFLUENCE_CHECKLIST_ITEMS.map((item) => {
                   const checked = trade.checklist.includes(item);
                   return (
                     <div
@@ -288,15 +304,62 @@ export function TradeDetailModal({
                   );
                 })}
               </div>
+
+              <div className="border-t border-slate-800 pt-2.5">
+                <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-rose-300">
+                  <ShieldCheck className="h-3.5 w-3.5 text-amber-400" />
+                  Risk Management
+                </div>
+                <div className="space-y-1.5">
+                  {RISK_MANAGEMENT_ITEMS.map((item) => {
+                    const checked = trade.checklist.includes(item);
+                    return (
+                      <div
+                        key={item}
+                        className={`flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs ${
+                          checked
+                            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                            : 'border-slate-800 bg-[#0b0f17] text-slate-500'
+                        }`}
+                      >
+                        {checked ? (
+                          <CheckSquare className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                        ) : (
+                          <Square className="h-3.5 w-3.5 shrink-0 text-slate-600" />
+                        )}
+                        <span>{item}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
-            <div className="rounded-xl border border-slate-800 bg-[#0d131f] p-4">
-              <div className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Trade Notes
+            <div className="space-y-3">
+              <div className="rounded-xl border border-rose-500/25 bg-[#0d131f] p-4">
+                <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-rose-300">
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  Mistakes
+                </div>
+                <p className="text-sm text-slate-200">
+                  {trade.mistakes && trade.mistakes !== 'None' ? (
+                    <span className="rounded bg-rose-500/15 px-2 py-0.5 text-rose-300">
+                      {trade.mistakes}
+                    </span>
+                  ) : (
+                    <span className="text-emerald-400">None — Clean Execution</span>
+                  )}
+                </p>
               </div>
-              <p className="whitespace-pre-wrap text-sm leading-relaxed text-slate-200">
-                {trade.notes || 'No notes recorded for this trade.'}
-              </p>
+
+              <div className="rounded-xl border border-slate-800 bg-[#0d131f] p-4">
+                <div className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Trading Notes
+                </div>
+                <p className="whitespace-pre-wrap text-sm leading-relaxed text-slate-200">
+                  {trade.notes || 'No notes recorded for this trade.'}
+                </p>
+              </div>
             </div>
           </div>
 
@@ -323,7 +386,7 @@ export function TradeDetailModal({
             {!hasImageReference ? (
               <div className="rounded-lg border border-dashed border-slate-800 p-6 text-center text-xs text-slate-500">
                 No chart screenshot uploaded for this trade. Click{' '}
-                <strong>Edit</strong> to attach an image.
+                <strong>Edit</strong> to paste or upload an image.
               </div>
             ) : loadingImage ? (
               <div className="flex items-center justify-center gap-2 py-10 text-xs text-slate-400">

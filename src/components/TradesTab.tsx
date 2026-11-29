@@ -8,11 +8,17 @@ import {
   Zap,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { CHECKLIST_ITEMS, type Outcome, type Trade } from '../types/trade';
+import {
+  CHECKLIST_ITEMS,
+  SESSION_OPTIONS,
+  type Outcome,
+  type Trade,
+} from '../types/trade';
 import { formatCurrency, getOutcome } from '../utils/analytics';
 
 interface TradesTabProps {
   trades: Trade[];
+  accountBalance: number;
   currency: string;
   onOpenCurrentTrade: () => void;
   onOpenPastTrade: () => void;
@@ -23,6 +29,7 @@ interface TradesTabProps {
 
 export function TradesTab({
   trades,
+  accountBalance,
   currency,
   onOpenCurrentTrade,
   onOpenPastTrade,
@@ -32,10 +39,10 @@ export function TradesTab({
 }: TradesTabProps) {
   const [search, setSearch] = useState('');
   const [outcomeFilter, setOutcomeFilter] = useState<'ALL' | Outcome>('ALL');
-  const [directionFilter, setDirectionFilter] = useState<
-    'ALL' | 'Long' | 'Short'
-  >('ALL');
+  const [sessionFilter, setSessionFilter] = useState<string>('ALL');
   const [sortDesc, setSortDesc] = useState(true);
+
+  const safeBal = accountBalance > 0 ? accountBalance : 25000;
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -47,11 +54,11 @@ export function TradesTab({
         ) {
           return false;
         }
-        if (directionFilter !== 'ALL' && t.direction !== directionFilter) {
+        if (sessionFilter !== 'ALL' && t.setup !== sessionFilter) {
           return false;
         }
         if (q) {
-          const hay = `${t.setup} ${t.notes} ${t.date} ${t.entryPrice} ${t.tradeCategory}`.toLowerCase();
+          const hay = `${t.setup} ${t.mistakes} ${t.notes} ${t.date} ${t.entryPrice} ${t.tradeCategory}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -60,7 +67,7 @@ export function TradesTab({
         const diff = new Date(a.date).getTime() - new Date(b.date).getTime();
         return sortDesc ? -diff : diff;
       });
-  }, [trades, search, outcomeFilter, directionFilter, sortDesc]);
+  }, [trades, search, outcomeFilter, sessionFilter, sortDesc]);
 
   return (
     <div className="rounded-xl border border-slate-800/90 bg-[#131926]">
@@ -73,10 +80,23 @@ export function TradesTab({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search setup, notes, price..."
+              placeholder="Search mistakes, notes, price..."
               className="w-52 rounded-lg border border-slate-700/80 bg-[#0b0f17] py-1.5 pl-8 pr-3 text-xs text-slate-200 outline-none focus:border-amber-500"
             />
           </div>
+
+          <select
+            value={sessionFilter}
+            onChange={(e) => setSessionFilter(e.target.value)}
+            className="rounded-lg border border-slate-700/80 bg-[#0b0f17] px-2.5 py-1.5 text-xs text-slate-200 outline-none focus:border-amber-500"
+          >
+            <option value="ALL">All Sessions</option>
+            {SESSION_OPTIONS.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
 
           <select
             value={outcomeFilter}
@@ -89,20 +109,6 @@ export function TradesTab({
             <option value="Win">Wins Only</option>
             <option value="Loss">Losses Only</option>
             <option value="Breakeven">Breakeven</option>
-          </select>
-
-          <select
-            value={directionFilter}
-            onChange={(e) =>
-              setDirectionFilter(
-                e.target.value as 'ALL' | 'Long' | 'Short'
-              )
-            }
-            className="rounded-lg border border-slate-700/80 bg-[#0b0f17] px-2.5 py-1.5 text-xs text-slate-200 outline-none focus:border-amber-500"
-          >
-            <option value="ALL">All Directions</option>
-            <option value="Long">Buy / Long</option>
-            <option value="Short">Sell / Short</option>
           </select>
 
           <button
@@ -138,7 +144,7 @@ export function TradesTab({
       {filtered.length === 0 ? (
         <div className="px-6 py-12 text-center text-sm text-slate-400">
           {trades.length === 0
-            ? 'No trades logged in this sheet yet. Use the Current Trade bar above or click Past.'
+            ? 'No trades logged in this account sheet yet. Use the Current Trade bar above or click Past.'
             : 'No trades match your current filters.'}
         </div>
       ) : (
@@ -149,15 +155,16 @@ export function TradesTab({
                 <th className="px-4 py-2.5 font-medium">Date</th>
                 <th className="px-2.5 py-2.5 font-medium">Type</th>
                 <th className="px-2.5 py-2.5 font-medium">Dir</th>
-                <th className="px-2.5 py-2.5 font-medium">Setup</th>
+                <th className="px-2.5 py-2.5 font-medium">Session</th>
                 <th className="px-2.5 py-2.5 text-right font-medium">Lot</th>
                 <th className="px-2.5 py-2.5 text-right font-medium">Entry</th>
-                <th className="px-2.5 py-2.5 text-right font-medium">SL (Pips)</th>
+                <th className="px-2.5 py-2.5 text-right font-medium">SL</th>
                 <th className="px-2.5 py-2.5 text-right font-medium">TP</th>
-                <th className="px-2.5 py-2.5 text-right font-medium">Plan R:R</th>
+                <th className="px-2.5 py-2.5 text-right font-medium">R:R</th>
                 <th className="px-2.5 py-2.5 text-right font-medium">R-Mult</th>
-                <th className="px-2.5 py-2.5 text-right font-medium">Return</th>
+                <th className="px-2.5 py-2.5 text-right font-medium">P&amp;L (% Acct)</th>
                 <th className="px-2.5 py-2.5 text-center font-medium">Rules</th>
+                <th className="px-2.5 py-2.5 font-medium">Mistakes</th>
                 <th className="px-2.5 py-2.5 text-center font-medium">Chart</th>
                 <th className="px-2.5 py-2.5 font-medium">Notes</th>
                 <th className="px-4 py-2.5 text-right font-medium">Actions</th>
@@ -170,6 +177,7 @@ export function TradesTab({
                 const hasImage = Boolean(
                   trade.localImageDataUrl || trade.imageDriveFileId
                 );
+                const acctPct = (trade.pnl / safeBal) * 100;
 
                 return (
                   <tr
@@ -202,7 +210,7 @@ export function TradesTab({
                         {trade.direction}
                       </span>
                     </td>
-                    <td className="whitespace-nowrap px-2.5 py-2.5 text-slate-300">
+                    <td className="whitespace-nowrap px-2.5 py-2.5 font-medium text-slate-200">
                       {trade.setup || <span className="text-slate-600">—</span>}
                     </td>
                     <td className="whitespace-nowrap px-2.5 py-2.5 text-right font-mono tabular-nums text-amber-300">
@@ -245,13 +253,26 @@ export function TradesTab({
                       }`}
                     >
                       {trade.pnl > 0 ? '+' : ''}
-                      {formatCurrency(trade.pnl, currency)}
+                      {formatCurrency(trade.pnl, currency)}{' '}
+                      <span className="text-[10px] text-slate-400">
+                        ({acctPct >= 0 ? '+' : ''}
+                        {acctPct.toFixed(2)}%)
+                      </span>
                     </td>
                     <td className="whitespace-nowrap px-2.5 py-2.5 text-center">
                       <span className="inline-flex items-center gap-1 rounded bg-slate-800/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
                         <CheckSquare className="h-3 w-3 text-emerald-400" />
                         {trade.checklist.length}/{CHECKLIST_ITEMS.length}
                       </span>
+                    </td>
+                    <td className="whitespace-nowrap px-2.5 py-2.5">
+                      {trade.mistakes && trade.mistakes !== 'None' ? (
+                        <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-300">
+                          {trade.mistakes}
+                        </span>
+                      ) : (
+                        <span className="text-[11px] text-slate-500">None</span>
+                      )}
                     </td>
                     <td className="whitespace-nowrap px-2.5 py-2.5 text-center">
                       {hasImage ? (
@@ -267,7 +288,7 @@ export function TradesTab({
                       )}
                     </td>
                     <td
-                      className="max-w-[160px] truncate px-2.5 py-2.5 text-slate-400"
+                      className="max-w-[140px] truncate px-2.5 py-2.5 text-slate-400"
                       title={trade.notes}
                     >
                       {trade.notes || <span className="text-slate-600">—</span>}

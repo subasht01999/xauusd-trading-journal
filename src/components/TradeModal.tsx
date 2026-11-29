@@ -4,6 +4,7 @@ import {
   CheckSquare,
   ClipboardPaste,
   ImagePlus,
+  ShieldCheck,
   Square,
   Trash2,
   X,
@@ -11,9 +12,14 @@ import {
 import { useCallback, useEffect, useState } from 'react';
 import {
   CHECKLIST_ITEMS,
+  CONFLUENCE_CHECKLIST_ITEMS,
+  MISTAKE_PRESETS,
+  RISK_MANAGEMENT_ITEMS,
+  SESSION_OPTIONS,
   type Direction,
   type JournalMode,
   type OutcomeChoice,
+  type RealAccountKey,
   type Trade,
   type TradeCategory,
 } from '../types/trade';
@@ -23,13 +29,20 @@ import {
   calculateRealizedR,
   calculateRiskDollars,
   calculateSlPips,
+  getDailyRiskDollars,
   getOutcome,
   MAX_ALLOWED_SL_PIPS,
+  MAX_DAILY_RISK_PCT,
+  MAX_TRADE_RISK_PCT,
 } from '../utils/analytics';
 
 interface TradeModalProps {
   editingTrade: Trade | null;
   mode: JournalMode;
+  accountKey: RealAccountKey;
+  accountLabel: string;
+  accountBalance: number;
+  existingTradesInAccount: Trade[];
   initialCategory: TradeCategory;
   defaultLotSize: number;
   suggestedEntryPrice: number;
@@ -39,15 +52,7 @@ interface TradeModalProps {
   onSave: (trade: Trade, imageFile: File | null, removeImage: boolean) => void;
 }
 
-const LOT_PRESETS = [0.01, 0.05, 0.1, 0.25, 0.5, 1.0];
-const SETUP_SUGGESTIONS = [
-  'London Sweep',
-  'NY Open Rejection',
-  'Break & Retest',
-  'Trend Pullback',
-  'Supply Tap',
-  'FVG Fill',
-];
+const LOT_PRESETS = [0.01, 0.05, 0.1, 0.25, 0.4, 0.5, 1.0];
 
 function getDefaultLocalDateTime(): string {
   const now = new Date();
@@ -84,6 +89,10 @@ function getDefaultLevels(entry: number, dir: Direction) {
 export function TradeModal({
   editingTrade,
   mode,
+  accountKey,
+  accountLabel,
+  accountBalance,
+  existingTradesInAccount,
   initialCategory,
   defaultLotSize,
   suggestedEntryPrice,
@@ -106,8 +115,10 @@ export function TradeModal({
   const [lotSize, setLotSize] = useState(() =>
     String(editingTrade ? editingTrade.lotSize : defaultLotSize)
   );
-  const [setup, setSetup] = useState(() =>
-    editingTrade ? editingTrade.setup : ''
+  const [session, setSession] = useState<string>(() =>
+    editingTrade && SESSION_OPTIONS.includes(editingTrade.setup as (typeof SESSION_OPTIONS)[number])
+      ? editingTrade.setup
+      : 'London'
   );
   const [entryPrice, setEntryPrice] = useState(() =>
     editingTrade ? String(editingTrade.entryPrice) : defaultLevels.entry
@@ -126,6 +137,9 @@ export function TradeModal({
   );
   const [checklist, setChecklist] = useState<string[]>(() =>
     editingTrade ? editingTrade.checklist : []
+  );
+  const [mistakes, setMistakes] = useState(() =>
+    editingTrade ? editingTrade.mistakes || 'None' : 'None'
   );
   const [notes, setNotes] = useState(() =>
     editingTrade ? editingTrade.notes : ''
@@ -166,7 +180,6 @@ export function TradeModal({
     reader.readAsDataURL(namedFile);
   }, []);
 
-  // Support Ctrl+V paste anywhere while this modal is open
   useEffect(() => {
     function onWindowPaste(e: ClipboardEvent) {
       const items = e.clipboardData?.items;
@@ -205,7 +218,7 @@ export function TradeModal({
           return;
         }
       }
-      setError('No image found in clipboard. Copy a chart screenshot first, then paste.');
+      setError('No image found in clipboard. Copy a chart screenshot first.');
     } catch {
       setError('Press Ctrl+V directly anywhere inside this modal to paste your screenshot.');
     }
@@ -269,6 +282,18 @@ export function TradeModal({
   const tpRewardDollars = hasAllPrices
     ? Math.abs(parsedTp - parsedEntry) * parsedLot * 100
     : 0;
+
+  const safeBalance = accountBalance > 0 ? accountBalance : 25000;
+  const riskPct = (riskDollars / safeBalance) * 100;
+  const isRiskUnder1Pct = hasEntrySl && riskPct <= MAX_TRADE_RISK_PCT;
+
+  const existingDayRisk = getDailyRiskDollars(
+    existingTradesInAccount,
+    date,
+    editingTrade?.id
+  );
+  const totalDayRiskPct = ((existingDayRisk + riskDollars) / safeBalance) * 100;
+  const isDailyWithinLimit = totalDayRiskPct <= MAX_DAILY_RISK_PCT;
 
   const plannedRRR = hasAllPrices
     ? calculatePlannedRRR(direction, parsedEntry, parsedSl, parsedTp)
@@ -365,9 +390,10 @@ export function TradeModal({
       date,
       pair: 'XAUUSD',
       mode: editingTrade?.mode ?? mode,
+      accountKey: editingTrade?.accountKey ?? accountKey,
       tradeCategory,
       direction,
-      setup: setup.trim(),
+      setup: session,
       entryPrice: parsedEntry,
       stopLoss: parsedSl,
       takeProfit: parsedTp,
@@ -380,6 +406,7 @@ export function TradeModal({
       rMultiple: Number(finalR.toFixed(4)),
       pnl: Number(realizedPnl.toFixed(2)),
       checklist,
+      mistakes: mistakes.trim(),
       notes: notes.trim(),
       imageDriveFileId: removeImage
         ? undefined
@@ -403,18 +430,16 @@ export function TradeModal({
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
           <div className="flex flex-wrap items-center gap-2.5">
             <span className="rounded-md bg-amber-500/20 px-2.5 py-1 text-xs font-bold tracking-wide text-amber-300 ring-1 ring-amber-500/40">
-              XAUUSD • {(editingTrade?.mode ?? mode).toUpperCase()}
+              XAUUSD • {(editingTrade?.mode ?? mode) === 'Real' ? `REAL ${accountLabel}` : 'BACKTEST'}
             </span>
             <span className="rounded-md bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-slate-300">
               {tradeCategory} Trade
             </span>
-            <div>
-              <h2 className="text-base font-semibold text-slate-100">
-                {editingTrade
-                  ? `Edit ${tradeCategory} Gold Trade`
-                  : `Log ${tradeCategory} XAUUSD Trade`}
-              </h2>
-            </div>
+            <h2 className="text-base font-semibold text-slate-100">
+              {editingTrade
+                ? `Edit ${tradeCategory} Gold Trade`
+                : `Log ${tradeCategory} XAUUSD Trade`}
+            </h2>
           </div>
           <button
             type="button"
@@ -433,8 +458,162 @@ export function TradeModal({
           )}
 
           <div className="grid gap-5 lg:grid-cols-12">
-            {/* LEFT SIDE */}
-            <div className="space-y-4 lg:col-span-7">
+            {/* CHECKLIST: order-1 on mobile (TOP), lg:order-2 on desktop (RIGHT) */}
+            <div className="order-1 flex flex-col justify-between rounded-xl border border-slate-800 bg-[#0d131f] p-4 lg:order-2 lg:col-span-5">
+              <div>
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-amber-400">
+                      Confluence Checklist
+                    </h3>
+                    <p className="text-[11px] text-slate-400">
+                      Confluence + Risk Management ({accountLabel})
+                    </p>
+                  </div>
+                  <span className="rounded-full bg-slate-800 px-2.5 py-0.5 text-xs font-bold text-amber-300">
+                    {checklist.length} / {CHECKLIST_ITEMS.length}
+                  </span>
+                </div>
+
+                <div className="space-y-1.5">
+                  {CONFLUENCE_CHECKLIST_ITEMS.map((item) => {
+                    const checked = checklist.includes(item);
+                    return (
+                      <button
+                        key={item}
+                        type="button"
+                        onClick={() => toggleChecklistItem(item)}
+                        className={`flex w-full items-center justify-between rounded-lg border px-3 py-1.5 text-left text-xs transition ${
+                          checked
+                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                            : 'border-slate-800 bg-[#0b0f17] text-slate-300 hover:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5">
+                          {checked ? (
+                            <CheckSquare className="h-4 w-4 shrink-0 text-emerald-400" />
+                          ) : (
+                            <Square className="h-4 w-4 shrink-0 text-slate-500" />
+                          )}
+                          <span className="font-medium">{item}</span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* RISK MANAGEMENT SECTION */}
+                <div className="mt-4 border-t border-slate-800 pt-3">
+                  <div className="mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-rose-300">
+                    <ShieldCheck className="h-3.5 w-3.5 text-amber-400" />
+                    Risk Management
+                  </div>
+                  <div className="space-y-1.5">
+                    {RISK_MANAGEMENT_ITEMS.map((item) => {
+                      const checked = checklist.includes(item);
+                      let statusBadge: { ok: boolean; text: string } | null =
+                        null;
+
+                      if (hasEntrySl) {
+                        if (item === 'Risk less than 1%') {
+                          statusBadge = {
+                            ok: isRiskUnder1Pct,
+                            text: `${riskPct.toFixed(2)}%`,
+                          };
+                        } else if (item === 'Daily limit max 2.5% risk') {
+                          statusBadge = {
+                            ok: isDailyWithinLimit,
+                            text: `${totalDayRiskPct.toFixed(2)}%/2.5%`,
+                          };
+                        } else if (item === 'Max 70 Pips SL') {
+                          statusBadge = {
+                            ok: isSlWithinLimit,
+                            text: `${slPips.toFixed(1)}p`,
+                          };
+                        }
+                      }
+
+                      return (
+                        <button
+                          key={item}
+                          type="button"
+                          onClick={() => toggleChecklistItem(item)}
+                          className={`flex w-full items-center justify-between rounded-lg border px-3 py-1.5 text-left text-xs transition ${
+                            checked
+                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                              : 'border-slate-800 bg-[#0b0f17] text-slate-300 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5">
+                            {checked ? (
+                              <CheckSquare className="h-4 w-4 shrink-0 text-emerald-400" />
+                            ) : (
+                              <Square className="h-4 w-4 shrink-0 text-slate-500" />
+                            )}
+                            <span className="font-medium">{item}</span>
+                          </div>
+
+                          {statusBadge && (
+                            <span
+                              className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                statusBadge.ok
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : 'bg-rose-500/20 text-rose-300'
+                              }`}
+                            >
+                              {statusBadge.ok ? (
+                                <CheckCircle2 className="h-3 w-3" />
+                              ) : (
+                                <AlertTriangle className="h-3 w-3" />
+                              )}
+                              {statusBadge.text}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="mt-3 flex items-center justify-between text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setChecklist([...CHECKLIST_ITEMS])}
+                    className="text-amber-400 hover:text-amber-300"
+                  >
+                    Check All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChecklist([])}
+                    className="text-slate-400 hover:text-slate-200"
+                  >
+                    Uncheck All
+                  </button>
+                </div>
+              </div>
+
+              <div className="mt-4 hidden items-center justify-end gap-2.5 border-t border-slate-800 pt-3 lg:flex">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="rounded-lg border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-amber-500 px-5 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+                >
+                  {editingTrade
+                    ? 'Save Changes'
+                    : `Save ${tradeCategory} Trade`}
+                </button>
+              </div>
+            </div>
+
+            {/* LEFT SIDE INPUTS */}
+            <div className="order-2 space-y-4 lg:order-1 lg:col-span-7">
               <div className="grid gap-3 sm:grid-cols-3">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-300">
@@ -588,9 +767,13 @@ export function TradeModal({
                   </div>
                   <div>
                     <div className="text-[10px] uppercase text-slate-400">
-                      Auto Risk ({currency})
+                      Risk ({riskPct.toFixed(2)}%)
                     </div>
-                    <div className="mt-0.5 font-mono font-bold text-rose-300">
+                    <div
+                      className={`mt-0.5 font-mono font-bold ${
+                        isRiskUnder1Pct ? 'text-rose-300' : 'text-rose-400'
+                      }`}
+                    >
                       {hasEntrySl
                         ? `-${currency}${riskDollars.toFixed(2)}`
                         : '—'}
@@ -709,38 +892,32 @@ export function TradeModal({
                       <span className="text-slate-200">
                         ({realizedPnl >= 0 ? '+' : '-'}
                         {currency}
-                        {Math.abs(realizedPnl).toFixed(2)})
+                        {Math.abs(realizedPnl).toFixed(2)} |{' '}
+                        {((realizedPnl / safeBalance) * 100).toFixed(2)}%)
                       </span>
                     </div>
                   </div>
                 )}
               </div>
 
-              {/* Setup */}
+              {/* Session Tag (ONLY Asia, London, NY AM, NY PM) */}
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-300">
-                  Setup / Session Tag
+                <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                  Session Tag *
                 </label>
-                <input
-                  type="text"
-                  value={setup}
-                  onChange={(e) => setSetup(e.target.value)}
-                  placeholder="e.g. London Sweep, NY Open Rejection..."
-                  className="w-full rounded-lg border border-slate-700 bg-[#0b0f17] px-3 py-2 text-xs text-slate-100 outline-none focus:border-amber-500"
-                />
-                <div className="mt-1.5 flex flex-wrap gap-1.5">
-                  {SETUP_SUGGESTIONS.map((s) => (
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {SESSION_OPTIONS.map((opt) => (
                     <button
-                      key={s}
+                      key={opt}
                       type="button"
-                      onClick={() => setSetup(s)}
-                      className={`rounded px-2 py-0.5 text-[10px] font-medium transition ${
-                        setup === s
-                          ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
-                          : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                      onClick={() => setSession(opt)}
+                      className={`rounded-lg border px-3 py-2 text-xs font-semibold transition ${
+                        session === opt
+                          ? 'border-amber-500/70 bg-amber-500/20 text-amber-300'
+                          : 'border-slate-700/80 bg-[#0b0f17] text-slate-400 hover:text-slate-200'
                       }`}
                     >
-                      {s}
+                      {opt}
                     </button>
                   ))}
                 </div>
@@ -792,9 +969,6 @@ export function TradeModal({
                       <ClipboardPaste className="h-4 w-4 text-amber-400" />
                       Press Ctrl+V to Paste Screenshot or Click to Upload
                     </span>
-                    <span className="text-[11px] text-slate-500">
-                      Works with Snipping Tool (Win+Shift+S) &amp; TradingView Copy Image
-                    </span>
                     <input
                       type="file"
                       accept="image/*"
@@ -807,102 +981,55 @@ export function TradeModal({
                 )}
               </div>
 
-              {/* Notes */}
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-300">
-                  Trade Notes
-                </label>
-                <textarea
-                  rows={2}
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Confluence, session timing, emotions, lessons..."
-                  className="w-full rounded-lg border border-slate-700 bg-[#0b0f17] px-3 py-2 text-xs text-slate-100 outline-none focus:border-amber-500"
-                />
-              </div>
-            </div>
-
-            {/* RIGHT SIDE: Strategy Confluence Checklist */}
-            <div className="flex flex-col justify-between rounded-xl border border-slate-800 bg-[#0d131f] p-4 lg:col-span-5">
-              <div>
-                <div className="mb-3 flex items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-amber-400">
-                      Confluence Checklist
-                    </h3>
-                    <p className="text-[11px] text-slate-400">
-                      Check off each rule satisfied on this trade
-                    </p>
-                  </div>
-                  <span className="rounded-full bg-slate-800 px-2.5 py-0.5 text-xs font-bold text-amber-300">
-                    {checklist.length} / {CHECKLIST_ITEMS.length}
-                  </span>
-                </div>
-
-                <div className="space-y-1.5">
-                  {CHECKLIST_ITEMS.map((item) => {
-                    const checked = checklist.includes(item);
-                    const isRiskRow = item.includes('Max 70 Pips SL');
-                    return (
+              {/* Mistakes + Trading Notes */}
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-rose-300">
+                    Mistakes
+                  </label>
+                  <input
+                    type="text"
+                    value={mistakes}
+                    onChange={(e) => setMistakes(e.target.value)}
+                    placeholder="None, FOMO, Over-risked..."
+                    className="w-full rounded-lg border border-rose-500/30 bg-[#0b0f17] px-3 py-2 text-xs text-slate-100 outline-none focus:border-rose-400"
+                  />
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {MISTAKE_PRESETS.map((m) => (
                       <button
-                        key={item}
+                        key={m}
                         type="button"
-                        onClick={() => toggleChecklistItem(item)}
-                        className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs transition ${
-                          checked
-                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
-                            : 'border-slate-800 bg-[#0b0f17] text-slate-300 hover:border-slate-700'
+                        onClick={() => setMistakes(m)}
+                        className={`rounded px-1.5 py-0.5 text-[10px] ${
+                          mistakes === m
+                            ? m === 'None'
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-rose-500/20 text-rose-300'
+                            : 'bg-slate-800 text-slate-400 hover:text-slate-200'
                         }`}
                       >
-                        <div className="flex items-center gap-2.5">
-                          {checked ? (
-                            <CheckSquare className="h-4 w-4 shrink-0 text-emerald-400" />
-                          ) : (
-                            <Square className="h-4 w-4 shrink-0 text-slate-500" />
-                          )}
-                          <span className="font-medium">{item}</span>
-                        </div>
-
-                        {isRiskRow && hasEntrySl && (
-                          <span
-                            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                              isSlWithinLimit
-                                ? 'bg-emerald-500/20 text-emerald-300'
-                                : 'bg-rose-500/20 text-rose-300'
-                            }`}
-                          >
-                            {isSlWithinLimit ? (
-                              <CheckCircle2 className="h-3 w-3" />
-                            ) : (
-                              <AlertTriangle className="h-3 w-3" />
-                            )}
-                            {slPips.toFixed(1)}p
-                          </span>
-                        )}
+                        {m}
                       </button>
-                    );
-                  })}
+                    ))}
+                  </div>
                 </div>
 
-                <div className="mt-3 flex items-center justify-between text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setChecklist([...CHECKLIST_ITEMS])}
-                    className="text-amber-400 hover:text-amber-300"
-                  >
-                    Check All
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setChecklist([])}
-                    className="text-slate-400 hover:text-slate-200"
-                  >
-                    Uncheck All
-                  </button>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-300">
+                    Trading Notes
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="Confluence, session timing, emotions, lessons..."
+                    className="w-full rounded-lg border border-slate-700 bg-[#0b0f17] px-3 py-2 text-xs text-slate-100 outline-none focus:border-amber-500"
+                  />
                 </div>
               </div>
 
-              <div className="mt-4 flex items-center justify-end gap-2.5 border-t border-slate-800 pt-3">
+              {/* Mobile Submit Buttons */}
+              <div className="flex items-center justify-end gap-2.5 border-t border-slate-800 pt-3 lg:hidden">
                 <button
                   type="button"
                   onClick={onClose}

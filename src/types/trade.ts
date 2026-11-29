@@ -3,9 +3,18 @@ export type Outcome = 'Win' | 'Loss' | 'Breakeven';
 export type OutcomeChoice = 'TP' | 'SL' | 'BE' | 'Custom';
 export type TabKey = 'trades' | 'streaks' | 'equity' | 'calendar';
 export type JournalMode = 'Real' | 'BackTest';
+export type RealAccountKey = '25k' | '6k' | '5k' | 'new';
 export type TradeCategory = 'Current' | 'Past';
+export type TradingSession = 'Asia' | 'London' | 'NY AM' | 'NY PM';
 
-export const CHECKLIST_ITEMS = [
+export const SESSION_OPTIONS: readonly TradingSession[] = [
+  'Asia',
+  'London',
+  'NY AM',
+  'NY PM',
+] as const;
+
+export const CONFLUENCE_CHECKLIST_ITEMS = [
   'Direction',
   'POI',
   'Liquidity Sweep',
@@ -14,19 +23,57 @@ export const CHECKLIST_ITEMS = [
   'Volume Profile',
   'Support & Resistance Box',
   'VWAP',
-  'Risk Management (Max 70 Pips SL)',
 ] as const;
 
-export type ChecklistItem = (typeof CHECKLIST_ITEMS)[number];
+export const RISK_MANAGEMENT_ITEMS = [
+  'Risk less than 1%',
+  'Daily limit max 2.5% risk',
+  'Max 70 Pips SL',
+] as const;
+
+export const CHECKLIST_ITEMS = [
+  ...CONFLUENCE_CHECKLIST_ITEMS,
+  ...RISK_MANAGEMENT_ITEMS,
+] as const;
+
+export const MISTAKE_PRESETS = [
+  'None',
+  'FOMO / Early Entry',
+  'Moved SL',
+  'Over-risked (>1%)',
+  'Counter-trend',
+  'Revenge Trade',
+  'Skipped Checklist',
+] as const;
+
+export interface RealAccountOption {
+  key: RealAccountKey;
+  label: string;
+  sheetName: string;
+  defaultBalance: number;
+}
+
+export const REAL_ACCOUNTS: readonly RealAccountOption[] = [
+  { key: '25k', label: '25k', sheetName: 'Real_25k', defaultBalance: 25000 },
+  { key: '6k', label: '6k', sheetName: 'Real_6k', defaultBalance: 6000 },
+  { key: '5k', label: '5k', sheetName: 'Real_5k', defaultBalance: 5000 },
+  {
+    key: 'new',
+    label: 'New Account',
+    sheetName: 'Real_New',
+    defaultBalance: 10000,
+  },
+] as const;
 
 export interface Trade {
   id: string;
   date: string; // ISO YYYY-MM-DDTHH:mm
   pair: 'XAUUSD';
   mode: JournalMode;
+  accountKey: RealAccountKey;
   tradeCategory: TradeCategory;
   direction: Direction;
-  setup: string;
+  setup: string; // Session: Asia | London | NY AM | NY PM
   entryPrice: number;
   stopLoss: number;
   takeProfit: number;
@@ -39,6 +86,7 @@ export interface Trade {
   rMultiple: number;
   pnl: number;
   checklist: string[];
+  mistakes: string;
   notes: string;
   imageDriveFileId?: string;
   imageFileName?: string;
@@ -48,6 +96,8 @@ export interface Trade {
 
 export interface JournalSettings {
   defaultLotSize: number;
+  newAccountBalance: number;
+  backTestBalance: number;
   currency: string;
   googleClientId: string;
   spreadsheetId: string;
@@ -91,6 +141,7 @@ export interface SetupStats {
   breakevens: number;
   winRate: number;
   totalR: number;
+  totalPnl: number;
   avgR: number;
   profitFactor: number;
 }
@@ -116,6 +167,9 @@ export interface JournalAnalytics {
   maxLossStreakCount: number;
   maxLossStreakR: number;
   actualTotalPnl: number;
+  accountBalanceStart: number;
+  accountBalanceCurrent: number;
+  accountReturnPct: number;
   avgRiskDollars: number;
   currentStreak: StreakInfo | null;
   streaks: StreakInfo[];
