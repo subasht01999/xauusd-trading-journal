@@ -11,7 +11,6 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import {
-  CHECKLIST_ITEMS,
   CONFLUENCE_CHECKLIST_ITEMS,
   MISTAKE_PRESETS,
   RISK_MANAGEMENT_ITEMS,
@@ -35,6 +34,11 @@ import {
   MAX_DAILY_RISK_PCT,
   MAX_TRADE_RISK_PCT,
 } from '../utils/analytics';
+import {
+  DEFAULT_TIMEFRAMES,
+  type TimeframeBiases,
+} from '../utils/directionRules';
+import { DirectionCalculator } from './DirectionCalculator';
 
 interface TradeModalProps {
   editingTrade: Trade | null;
@@ -53,6 +57,8 @@ interface TradeModalProps {
 }
 
 const LOT_PRESETS = [0.01, 0.05, 0.1, 0.25, 0.4, 0.5, 1.0];
+const DEFAULT_SL_DOLLARS = 5; // 50 pips on XAUUSD
+const DEFAULT_RR_RATIO = 2; // 1:2 Risk:Reward
 
 function getDefaultLocalDateTime(): string {
   const now = new Date();
@@ -75,10 +81,12 @@ function inferOutcomeChoice(t: Trade | null): OutcomeChoice {
   return 'Custom';
 }
 
-function getDefaultLevels(entry: number, dir: Direction) {
+function getDefaultLevels1to2(entry: number, dir: Direction) {
   const base = Number.isFinite(entry) && entry > 0 ? entry : 2740;
-  const sl = dir === 'Long' ? base - 5 : base + 5;
-  const tp = dir === 'Long' ? base + 15 : base - 15;
+  const slDist = DEFAULT_SL_DOLLARS;
+  const tpDist = slDist * DEFAULT_RR_RATIO;
+  const sl = dir === 'Long' ? base - slDist : base + slDist;
+  const tp = dir === 'Long' ? base + tpDist : base - tpDist;
   return {
     entry: base.toFixed(2),
     sl: sl.toFixed(2),
@@ -101,10 +109,11 @@ export function TradeModal({
   onClose,
   onSave,
 }: TradeModalProps) {
+  const effectiveMode = editingTrade?.mode ?? mode;
   const tradeCategory: TradeCategory =
     editingTrade?.tradeCategory ?? initialCategory;
 
-  const defaultLevels = getDefaultLevels(suggestedEntryPrice, 'Long');
+  const defaultLevels = getDefaultLevels1to2(suggestedEntryPrice, 'Long');
 
   const [date, setDate] = useState(() =>
     editingTrade ? editingTrade.date.slice(0, 16) : getDefaultLocalDateTime()
@@ -112,11 +121,16 @@ export function TradeModal({
   const [direction, setDirection] = useState<Direction>(() =>
     editingTrade ? editingTrade.direction : 'Long'
   );
+  const [timeframes, setTimeframes] =
+    useState<TimeframeBiases>(DEFAULT_TIMEFRAMES);
   const [lotSize, setLotSize] = useState(() =>
     String(editingTrade ? editingTrade.lotSize : defaultLotSize)
   );
   const [session, setSession] = useState<string>(() =>
-    editingTrade && SESSION_OPTIONS.includes(editingTrade.setup as (typeof SESSION_OPTIONS)[number])
+    editingTrade &&
+    SESSION_OPTIONS.includes(
+      editingTrade.setup as (typeof SESSION_OPTIONS)[number]
+    )
       ? editingTrade.setup
       : 'London'
   );
@@ -154,6 +168,18 @@ export function TradeModal({
   );
   const [removeImage, setRemoveImage] = useState(false);
   const [error, setError] = useState('');
+
+  const visibleRiskItems =
+    effectiveMode === 'BackTest'
+      ? RISK_MANAGEMENT_ITEMS.filter(
+          (item) => item !== 'Daily limit max 2.5% risk'
+        )
+      : [...RISK_MANAGEMENT_ITEMS];
+
+  const allVisibleChecklistItems = [
+    ...CONFLUENCE_CHECKLIST_ITEMS,
+    ...visibleRiskItems,
+  ];
 
   const handleSelectImageFile = useCallback((file: File | undefined) => {
     if (!file) return;
@@ -224,18 +250,33 @@ export function TradeModal({
     }
   }
 
+  function handleEntryPriceChange(nextVal: string) {
+    setEntryPrice(nextVal);
+    const num = Number(nextVal);
+    if (nextVal.trim() !== '' && Number.isFinite(num) && num > 0) {
+      const slDist = DEFAULT_SL_DOLLARS; // 50 pips
+      const tpDist = slDist * DEFAULT_RR_RATIO; // 100 pips -> 1:2 R:R
+      setStopLoss(
+        (direction === 'Long' ? num - slDist : num + slDist).toFixed(2)
+      );
+      setTakeProfit(
+        (direction === 'Long' ? num + tpDist : num - tpDist).toFixed(2)
+      );
+    }
+  }
+
   function handleDirectionChange(nextDir: Direction) {
     setDirection(nextDir);
     const curEntry = Number(entryPrice);
-    const curSl = Number(stopLoss);
-    const curTp = Number(takeProfit);
-    if (
-      Number.isFinite(curEntry) &&
-      Number.isFinite(curSl) &&
-      Number.isFinite(curTp)
-    ) {
-      const slDist = Math.abs(curEntry - curSl) || 5;
-      const tpDist = Math.abs(curTp - curEntry) || 15;
+    if (Number.isFinite(curEntry) && curEntry > 0) {
+      const curSl = Number(stopLoss);
+      const slDist =
+        Number.isFinite(curSl) &&
+        Math.abs(curEntry - curSl) > 0 &&
+        Math.abs(curEntry - curSl) <= 20
+          ? Math.abs(curEntry - curSl)
+          : DEFAULT_SL_DOLLARS;
+      const tpDist = slDist * DEFAULT_RR_RATIO; // 1:2
       setStopLoss(
         (nextDir === 'Long' ? curEntry - slDist : curEntry + slDist).toFixed(2)
       );
@@ -384,12 +425,18 @@ export function TradeModal({
       return;
     }
 
+    const sanitizedChecklist = checklist.filter((item) =>
+      allVisibleChecklistItems.includes(
+        item as (typeof allVisibleChecklistItems)[number]
+      )
+    );
+
     const finalR = realizedR ?? 0;
     const trade: Trade = {
       id: editingTrade?.id ?? createTradeId(tradeCategory),
       date,
       pair: 'XAUUSD',
-      mode: editingTrade?.mode ?? mode,
+      mode: effectiveMode,
       accountKey: editingTrade?.accountKey ?? accountKey,
       tradeCategory,
       direction,
@@ -405,7 +452,7 @@ export function TradeModal({
       riskAmount: Number(riskDollars.toFixed(2)),
       rMultiple: Number(finalR.toFixed(4)),
       pnl: Number(realizedPnl.toFixed(2)),
-      checklist,
+      checklist: sanitizedChecklist,
       mistakes: mistakes.trim(),
       notes: notes.trim(),
       imageDriveFileId: removeImage
@@ -423,6 +470,12 @@ export function TradeModal({
     onSave(trade, imageFile, removeImage);
   }
 
+  const checklistScore = checklist.filter((item) =>
+    allVisibleChecklistItems.includes(
+      item as (typeof allVisibleChecklistItems)[number]
+    )
+  ).length;
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
       <div className="max-h-[93vh] w-full max-w-5xl overflow-y-auto rounded-xl border border-slate-700/80 bg-[#121826] shadow-2xl">
@@ -430,7 +483,8 @@ export function TradeModal({
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
           <div className="flex flex-wrap items-center gap-2.5">
             <span className="rounded-md bg-amber-500/20 px-2.5 py-1 text-xs font-bold tracking-wide text-amber-300 ring-1 ring-amber-500/40">
-              XAUUSD • {(editingTrade?.mode ?? mode) === 'Real' ? `REAL ${accountLabel}` : 'BACKTEST'}
+              XAUUSD •{' '}
+              {effectiveMode === 'Real' ? `REAL ${accountLabel}` : 'BACKTEST'}
             </span>
             <span className="rounded-md bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-slate-300">
               {tradeCategory} Trade
@@ -458,9 +512,16 @@ export function TradeModal({
           )}
 
           <div className="grid gap-5 lg:grid-cols-12">
-            {/* CHECKLIST: order-1 on mobile (TOP), lg:order-2 on desktop (RIGHT) */}
+            {/* DIRECTION CALCULATOR + CHECKLIST: order-1 on mobile (TOP), lg:order-2 on desktop (RIGHT) */}
             <div className="order-1 flex flex-col justify-between rounded-xl border border-slate-800 bg-[#0d131f] p-4 lg:order-2 lg:col-span-5">
               <div>
+                <DirectionCalculator
+                  interestedDirection={direction}
+                  timeframes={timeframes}
+                  onChangeDirection={handleDirectionChange}
+                  onChangeTimeframes={setTimeframes}
+                />
+
                 <div className="mb-3 flex items-center justify-between gap-2">
                   <div>
                     <h3 className="text-xs font-bold uppercase tracking-wider text-amber-400">
@@ -471,7 +532,7 @@ export function TradeModal({
                     </p>
                   </div>
                   <span className="rounded-full bg-slate-800 px-2.5 py-0.5 text-xs font-bold text-amber-300">
-                    {checklist.length} / {CHECKLIST_ITEMS.length}
+                    {checklistScore} / {allVisibleChecklistItems.length}
                   </span>
                 </div>
 
@@ -509,7 +570,7 @@ export function TradeModal({
                     Risk Management
                   </div>
                   <div className="space-y-1.5">
-                    {RISK_MANAGEMENT_ITEMS.map((item) => {
+                    {visibleRiskItems.map((item) => {
                       const checked = checklist.includes(item);
                       let statusBadge: { ok: boolean; text: string } | null =
                         null;
@@ -578,7 +639,7 @@ export function TradeModal({
                 <div className="mt-3 flex items-center justify-between text-[11px]">
                   <button
                     type="button"
-                    onClick={() => setChecklist([...CHECKLIST_ITEMS])}
+                    onClick={() => setChecklist([...allVisibleChecklistItems])}
                     className="text-amber-400 hover:text-amber-300"
                   >
                     Check All
@@ -686,13 +747,14 @@ export function TradeModal({
               <div className="space-y-3 rounded-xl border border-slate-800 bg-[#0d131f] p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                    Pre-filled Gold Prices (Click to edit)
+                    Entry auto-fills 1:2 SL &amp; TP (Editable)
                   </span>
                   <div className="flex flex-wrap gap-1">
                     {[
-                      { sl: 30, rr: 3, label: '30p / 1:3' },
+                      { sl: 30, rr: 2, label: '30p / 1:2' },
+                      { sl: 50, rr: 2, label: '50p / 1:2' },
+                      { sl: 70, rr: 2, label: '70p / 1:2' },
                       { sl: 50, rr: 3, label: '50p / 1:3' },
-                      { sl: 70, rr: 3, label: '70p / 1:3' },
                     ].map((preset) => (
                       <button
                         key={preset.label}
@@ -716,7 +778,7 @@ export function TradeModal({
                       step="any"
                       value={entryPrice}
                       onFocus={(e) => e.target.select()}
-                      onChange={(e) => setEntryPrice(e.target.value)}
+                      onChange={(e) => handleEntryPriceChange(e.target.value)}
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0f17] px-3 py-2 font-mono text-sm text-slate-100 outline-none focus:border-amber-500"
                     />
                   </div>
@@ -900,7 +962,7 @@ export function TradeModal({
                 )}
               </div>
 
-              {/* Session Tag (ONLY Asia, London, NY AM, NY PM) */}
+              {/* Session Tag */}
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-slate-300">
                   Session Tag *

@@ -279,7 +279,9 @@ export function TradeDetailModal({
                   Strategy Confluence Checklist
                 </span>
                 <span className="text-xs font-semibold text-slate-300">
-                  {trade.checklist.length} / {CHECKLIST_ITEMS.length}
+                  {trade.mode === 'BackTest'
+                    ? `${trade.checklist.filter((i) => i !== 'Daily limit max 2.5% risk').length} / ${CHECKLIST_ITEMS.length - 1}`
+                    : `${trade.checklist.length} / ${CHECKLIST_ITEMS.length}`}
                 </span>
               </div>
               <div className="grid gap-1.5 sm:grid-cols-2">
@@ -311,7 +313,12 @@ export function TradeDetailModal({
                   Risk Management
                 </div>
                 <div className="space-y-1.5">
-                  {RISK_MANAGEMENT_ITEMS.map((item) => {
+                  {(trade.mode === 'BackTest'
+                    ? RISK_MANAGEMENT_ITEMS.filter(
+                        (item) => item !== 'Daily limit max 2.5% risk'
+                      )
+                    : RISK_MANAGEMENT_ITEMS
+                  ).map((item) => {
                     const checked = trade.checklist.includes(item);
                     return (
                       <div

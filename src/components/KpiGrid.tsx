@@ -237,12 +237,14 @@ export function KpiGrid({
               {formatCurrency(analytics.accountBalanceStart * 0.01, currency)}
             </strong>
           </span>
-          <span>
-            Daily Limit (2.5%):{' '}
-            <strong className="text-slate-200">
-              {formatCurrency(analytics.accountBalanceStart * 0.025, currency)}
-            </strong>
-          </span>
+          {mode === 'Real' && (
+            <span>
+              Daily Limit (2.5%):{' '}
+              <strong className="text-slate-200">
+                {formatCurrency(analytics.accountBalanceStart * 0.025, currency)}
+              </strong>
+            </span>
+          )}
           <span>
             Max SL: <strong className="text-slate-200">70 Pips</strong>
           </span>

@@ -262,7 +262,9 @@ export function TradesTab({
                     <td className="whitespace-nowrap px-2.5 py-2.5 text-center">
                       <span className="inline-flex items-center gap-1 rounded bg-slate-800/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
                         <CheckSquare className="h-3 w-3 text-emerald-400" />
-                        {trade.checklist.length}/{CHECKLIST_ITEMS.length}
+                        {trade.mode === 'BackTest'
+                          ? `${trade.checklist.filter((i) => i !== 'Daily limit max 2.5% risk').length}/${CHECKLIST_ITEMS.length - 1}`
+                          : `${trade.checklist.length}/${CHECKLIST_ITEMS.length}`}
                       </span>
                     </td>
                     <td className="whitespace-nowrap px-2.5 py-2.5">

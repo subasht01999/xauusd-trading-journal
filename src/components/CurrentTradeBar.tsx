@@ -14,7 +14,6 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import {
-  CHECKLIST_ITEMS,
   CONFLUENCE_CHECKLIST_ITEMS,
   MISTAKE_PRESETS,
   RISK_MANAGEMENT_ITEMS,
@@ -38,6 +37,11 @@ import {
   MAX_DAILY_RISK_PCT,
   MAX_TRADE_RISK_PCT,
 } from '../utils/analytics';
+import {
+  DEFAULT_TIMEFRAMES,
+  type TimeframeBiases,
+} from '../utils/directionRules';
+import { DirectionCalculator } from './DirectionCalculator';
 
 interface CurrentTradeBarProps {
   isOpen: boolean;
@@ -59,6 +63,8 @@ interface CurrentTradeBarProps {
 }
 
 const LOT_PRESETS = [0.01, 0.05, 0.1, 0.25, 0.4, 0.5, 1.0];
+const DEFAULT_SL_DOLLARS = 5; // 50 pips on XAUUSD
+const DEFAULT_RR_RATIO = 2; // 1:2 Risk:Reward
 
 function getNowLocal(): string {
   const now = new Date();
@@ -71,10 +77,12 @@ function createCurrentTradeId(): string {
   return `xau-cur-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
-function getDefaultLevels(entry: number, dir: Direction) {
+function getDefaultLevels1to2(entry: number, dir: Direction) {
   const base = Number.isFinite(entry) && entry > 0 ? entry : 2740;
-  const sl = dir === 'Long' ? base - 5 : base + 5;
-  const tp = dir === 'Long' ? base + 15 : base - 15;
+  const slDist = DEFAULT_SL_DOLLARS;
+  const tpDist = slDist * DEFAULT_RR_RATIO;
+  const sl = dir === 'Long' ? base - slDist : base + slDist;
+  const tp = dir === 'Long' ? base + tpDist : base - tpDist;
   return {
     entry: base.toFixed(2),
     sl: sl.toFixed(2),
@@ -96,9 +104,11 @@ export function CurrentTradeBar({
   isDriveConnected,
   onSaveTrade,
 }: CurrentTradeBarProps) {
-  const initialLevels = getDefaultLevels(suggestedEntryPrice, 'Long');
+  const initialLevels = getDefaultLevels1to2(suggestedEntryPrice, 'Long');
   const [date, setDate] = useState(getNowLocal);
   const [direction, setDirection] = useState<Direction>('Long');
+  const [timeframes, setTimeframes] =
+    useState<TimeframeBiases>(DEFAULT_TIMEFRAMES);
   const [lotSize, setLotSize] = useState(String(defaultLotSize));
   const [entryPrice, setEntryPrice] = useState(initialLevels.entry);
   const [stopLoss, setStopLoss] = useState(initialLevels.sl);
@@ -112,6 +122,18 @@ export function CurrentTradeBar({
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreviewUrl, setImagePreviewUrl] = useState('');
   const [error, setError] = useState('');
+
+  const visibleRiskItems =
+    mode === 'BackTest'
+      ? RISK_MANAGEMENT_ITEMS.filter(
+          (item) => item !== 'Daily limit max 2.5% risk'
+        )
+      : [...RISK_MANAGEMENT_ITEMS];
+
+  const allVisibleChecklistItems = [
+    ...CONFLUENCE_CHECKLIST_ITEMS,
+    ...visibleRiskItems,
+  ];
 
   const handleSelectImageFile = useCallback((file: File | undefined) => {
     if (!file) return;
@@ -181,18 +203,33 @@ export function CurrentTradeBar({
     }
   }
 
+  function handleEntryPriceChange(nextVal: string) {
+    setEntryPrice(nextVal);
+    const num = Number(nextVal);
+    if (nextVal.trim() !== '' && Number.isFinite(num) && num > 0) {
+      const slDist = DEFAULT_SL_DOLLARS; // 50 pips
+      const tpDist = slDist * DEFAULT_RR_RATIO; // 100 pips -> 1:2 R:R
+      setStopLoss(
+        (direction === 'Long' ? num - slDist : num + slDist).toFixed(2)
+      );
+      setTakeProfit(
+        (direction === 'Long' ? num + tpDist : num - tpDist).toFixed(2)
+      );
+    }
+  }
+
   function handleDirectionChange(nextDir: Direction) {
     setDirection(nextDir);
     const curEntry = Number(entryPrice);
-    const curSl = Number(stopLoss);
-    const curTp = Number(takeProfit);
-    if (
-      Number.isFinite(curEntry) &&
-      Number.isFinite(curSl) &&
-      Number.isFinite(curTp)
-    ) {
-      const slDist = Math.abs(curEntry - curSl) || 5;
-      const tpDist = Math.abs(curTp - curEntry) || 15;
+    if (Number.isFinite(curEntry) && curEntry > 0) {
+      const curSl = Number(stopLoss);
+      const slDist =
+        Number.isFinite(curSl) &&
+        Math.abs(curEntry - curSl) > 0 &&
+        Math.abs(curEntry - curSl) <= 20
+          ? Math.abs(curEntry - curSl)
+          : DEFAULT_SL_DOLLARS;
+      const tpDist = slDist * DEFAULT_RR_RATIO; // Always keep 1:2 when flipping direction
       setStopLoss(
         (nextDir === 'Long' ? curEntry - slDist : curEntry + slDist).toFixed(2)
       );
@@ -304,7 +341,7 @@ export function CurrentTradeBar({
   }
 
   function resetForm(lastEntry: number, dir: Direction) {
-    const levels = getDefaultLevels(lastEntry, dir);
+    const levels = getDefaultLevels1to2(lastEntry, dir);
     setDate(getNowLocal());
     setEntryPrice(levels.entry);
     setStopLoss(levels.sl);
@@ -345,6 +382,12 @@ export function CurrentTradeBar({
       return;
     }
 
+    const sanitizedChecklist = checklist.filter((item) =>
+      allVisibleChecklistItems.includes(
+        item as (typeof allVisibleChecklistItems)[number]
+      )
+    );
+
     const finalR = realizedR ?? 0;
     const trade: Trade = {
       id: createCurrentTradeId(),
@@ -366,7 +409,7 @@ export function CurrentTradeBar({
       riskAmount: Number(riskDollars.toFixed(2)),
       rMultiple: Number(finalR.toFixed(4)),
       pnl: Number(realizedPnl.toFixed(2)),
-      checklist,
+      checklist: sanitizedChecklist,
       mistakes: mistakes.trim(),
       notes: notes.trim(),
       imageFileName: imageFile?.name,
@@ -378,8 +421,12 @@ export function CurrentTradeBar({
     onToggleOpen();
   }
 
-  const checklistScore = checklist.length;
-  const totalChecklist = CHECKLIST_ITEMS.length;
+  const checklistScore = checklist.filter((item) =>
+    allVisibleChecklistItems.includes(
+      item as (typeof allVisibleChecklistItems)[number]
+    )
+  ).length;
+  const totalChecklist = allVisibleChecklistItems.length;
 
   return (
     <div className="overflow-hidden rounded-xl border border-amber-500/35 bg-[#121826] shadow-lg">
@@ -396,18 +443,18 @@ export function CurrentTradeBar({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-sm font-bold tracking-wide text-amber-300">
-                CURRENT TRADE — XAUUSD ({mode === 'Real' ? `REAL ${accountLabel}` : 'BACKTEST'})
+                CURRENT TRADE — XAUUSD (
+                {mode === 'Real' ? `REAL ${accountLabel}` : 'BACKTEST'})
               </span>
               <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-300">
                 {currency}
-                {safeBalance.toLocaleString()} Account • 1% Max = {currency}
-                {(safeBalance * 0.01).toFixed(0)}
+                {safeBalance.toLocaleString()} • 1:2 Auto SL/TP • Direction Calculator
               </span>
             </div>
             <p className="text-xs text-slate-400">
               {isOpen
-                ? 'Checklist on top on mobile / right side on desktop • Press Ctrl+V to paste chart image'
-                : 'Click this bar to drop open the Current Trade ticket & Risk Management Checklist'}
+                ? 'Direction Calculator + Checklist on top on mobile / right on desktop • Auto 1:2 SL/TP on Entry'
+                : 'Click this bar to drop open the Current Trade ticket, Direction Calculator & Checklist'}
             </p>
           </div>
         </div>
@@ -435,9 +482,17 @@ export function CurrentTradeBar({
           )}
 
           <div className="grid gap-5 lg:grid-cols-12">
-            {/* CHECKLIST: order-1 (TOP on mobile), lg:order-2 (RIGHT side on desktop) */}
+            {/* DIRECTION CALCULATOR + CHECKLIST: order-1 (TOP on mobile), lg:order-2 (RIGHT on desktop) */}
             <div className="order-1 flex flex-col justify-between rounded-xl border border-slate-800 bg-[#131a29] p-4 lg:order-2 lg:col-span-5">
               <div>
+                {/* Direction Calculator BEFORE Checklist */}
+                <DirectionCalculator
+                  interestedDirection={direction}
+                  timeframes={timeframes}
+                  onChangeDirection={handleDirectionChange}
+                  onChangeTimeframes={setTimeframes}
+                />
+
                 <div className="mb-2.5 flex items-center justify-between gap-2">
                   <div>
                     <h3 className="text-xs font-bold uppercase tracking-wider text-amber-400">
@@ -451,7 +506,7 @@ export function CurrentTradeBar({
                     className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
                       checklistScore === totalChecklist
                         ? 'bg-emerald-500/20 text-emerald-300'
-                        : checklistScore >= 8
+                        : checklistScore >= totalChecklist - 2
                           ? 'bg-amber-500/20 text-amber-300'
                           : 'bg-slate-800 text-slate-300'
                     }`}
@@ -508,7 +563,7 @@ export function CurrentTradeBar({
                     Risk Management
                   </div>
                   <div className="space-y-1.5">
-                    {RISK_MANAGEMENT_ITEMS.map((item) => {
+                    {visibleRiskItems.map((item) => {
                       const checked = checklist.includes(item);
                       let statusBadge: { ok: boolean; text: string } | null =
                         null;
@@ -577,7 +632,7 @@ export function CurrentTradeBar({
                 <div className="mt-3 flex items-center justify-between text-[11px]">
                   <button
                     type="button"
-                    onClick={() => setChecklist([...CHECKLIST_ITEMS])}
+                    onClick={() => setChecklist([...allVisibleChecklistItems])}
                     className="text-amber-400 hover:text-amber-300"
                   >
                     Check All
@@ -592,7 +647,6 @@ export function CurrentTradeBar({
                 </div>
               </div>
 
-              {/* Desktop Submit Buttons stay here; also work cleanly on mobile */}
               <div className="mt-4 hidden items-center justify-end gap-2 border-t border-slate-800 pt-3 lg:flex">
                 <button
                   type="button"
@@ -611,7 +665,7 @@ export function CurrentTradeBar({
               </div>
             </div>
 
-            {/* TRADE INPUTS: order-2 (below checklist on mobile), lg:order-1 (LEFT side on desktop) */}
+            {/* TRADE INPUTS: order-2 on mobile, lg:order-1 (LEFT on desktop) */}
             <div className="order-2 space-y-4 lg:order-1 lg:col-span-7">
               <div className="grid gap-3 sm:grid-cols-3">
                 <div>
@@ -681,17 +735,18 @@ export function CurrentTradeBar({
                 </div>
               </div>
 
-              {/* Entry / SL / TP */}
+              {/* Entry / SL / TP (Auto 1:2 on Entry change) */}
               <div className="space-y-3 rounded-xl border border-slate-800 bg-[#131a29] p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                    Pre-filled Gold Prices (Click to edit)
+                    Entry auto-fills 1:2 SL &amp; TP (Editable)
                   </span>
                   <div className="flex flex-wrap gap-1">
                     {[
-                      { sl: 30, rr: 3, label: '30p / 1:3' },
+                      { sl: 30, rr: 2, label: '30p / 1:2' },
+                      { sl: 50, rr: 2, label: '50p / 1:2' },
+                      { sl: 70, rr: 2, label: '70p / 1:2' },
                       { sl: 50, rr: 3, label: '50p / 1:3' },
-                      { sl: 70, rr: 3, label: '70p / 1:3' },
                     ].map((preset) => (
                       <button
                         key={preset.label}
@@ -715,7 +770,7 @@ export function CurrentTradeBar({
                       step="any"
                       value={entryPrice}
                       onFocus={(e) => e.target.select()}
-                      onChange={(e) => setEntryPrice(e.target.value)}
+                      onChange={(e) => handleEntryPriceChange(e.target.value)}
                       className="w-full rounded-lg border border-slate-700 bg-[#0b0f17] px-3 py-2 font-mono text-sm text-slate-100 outline-none focus:border-amber-500"
                     />
                   </div>
@@ -883,7 +938,7 @@ export function CurrentTradeBar({
                 )}
               </div>
 
-              {/* Session Tag (ONLY Asia, London, NY AM, NY PM) + Screenshot Paste */}
+              {/* Session Tag + Screenshot */}
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1.5 block text-xs font-medium text-slate-300">
